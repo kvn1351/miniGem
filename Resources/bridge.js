@@ -225,7 +225,7 @@
 
     /* Push full-screen image/file preview lightbox headers below the macOS traffic lights */
     [data-minigem-lightbox-header="1"] {
-      transform: translateY(38px) !important;
+      transform: translateY(34px) !important;
     }
 
     /* Fix stray top-left bullet dot: ensure ul li establishes the positioning context for gemini-refined's ::before bullet */
@@ -919,17 +919,25 @@
     }
 
     // Offset any full-screen image/file preview lightbox header colliding with the top-left macOS traffic lights.
-    // Probes geometry directly so it works whether the lightbox mounts in .cdk-overlay-pane, chat-app, or Shadow DOM.
-    const probePoints = [[28, 24], [44, 24], [60, 24], [36, 18], [52, 30]];
+    // Checks both geometry probes across y=18..46 and any non-sidebar top-left back/close button.
+    const isExcludedTopLeft = (el) => Boolean(
+      el.closest?.('[data-minigem-sidebar="1"], [data-minigem-logo="1"], [data-minigem-lightbox-header="1"], top-bar-actions, bard-mode-switcher')
+    );
+
     let collidingBtn = null;
+    const probePoints = [
+      [36, 36], [48, 36], [64, 36], [88, 36],
+      [36, 26], [48, 26], [64, 26], [88, 26],
+      [44, 44], [88, 44],
+    ];
     for (const [px, py] of probePoints) {
       for (const el of document.elementsFromPoint(px, py)) {
         if (el === document.documentElement || el === document.body) continue;
-        if (el.closest?.('[data-minigem-sidebar="1"], [data-minigem-logo="1"], [data-minigem-lightbox-header="1"]')) continue;
+        if (isExcludedTopLeft(el)) continue;
         const btn = el.closest?.('button, [role="button"], gem-icon-button');
-        if (btn && !btn.closest?.('[data-minigem-sidebar="1"], [data-minigem-logo="1"], [data-minigem-lightbox-header="1"]')) {
+        if (btn && !isExcludedTopLeft(btn)) {
           const br = btn.getBoundingClientRect();
-          if (br.width >= 16 && br.height >= 16 && br.top < 36 && br.left < 120) {
+          if (br.width >= 16 && br.height >= 16 && br.top < 52 && br.left < 140) {
             collidingBtn = btn;
             break;
           }
@@ -937,12 +945,30 @@
       }
       if (collidingBtn) break;
     }
+
+    // Fallback: direct scan for visible top-left back/close buttons when a full-screen lightbox covers the viewport
+    if (!collidingBtn) {
+      for (const btn of document.querySelectorAll('button, [role="button"], gem-icon-button')) {
+        if (isExcludedTopLeft(btn)) continue;
+        const br = btn.getBoundingClientRect();
+        if (br.width < 16 || br.height < 16 || br.top < 0 || br.top >= 52 || br.left < 0 || br.left >= 120) continue;
+        const aria = (btn.getAttribute('aria-label') || btn.getAttribute('mattooltip') || '').toLowerCase();
+        const iconText = (btn.querySelector('mat-icon')?.textContent || '').trim().toLowerCase();
+        const isBackOrClose = /back|close|dismiss|exit/.test(aria)
+          || iconText === 'arrow_back' || iconText === 'close' || iconText === 'west';
+        if (isBackOrClose) {
+          collidingBtn = btn;
+          break;
+        }
+      }
+    }
+
     if (collidingBtn) {
       let header = collidingBtn;
       let cur = collidingBtn.parentElement;
       while (cur && cur !== document.body && cur !== document.documentElement) {
         const cr = cur.getBoundingClientRect();
-        if (cr.height <= 96 && cr.top < 36) {
+        if (cr.height <= 110 && cr.top < 56) {
           header = cur;
         } else {
           break;
@@ -1112,6 +1138,7 @@
         applyGlassSidebar();
         applyGlassPopovers();
       }, 320);
+      setTimeout(applyGlassPopovers, 750);
     }, true);
 
     setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 300);
