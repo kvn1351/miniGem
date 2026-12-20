@@ -170,7 +170,6 @@
       user-select: none !important;
       -webkit-user-select: none !important;
       transition: none !important;
-      animation: none !important;
     }
     html.minigem-resizing body > *:not(#minigem-sidebar-resizer) {
       pointer-events: none !important;
