@@ -136,6 +136,118 @@
     input-container back-to-bottom-fab button.back-to-bottom-fab.visible:hover,
     input-container back-to-bottom-fab button.back-to-bottom-fab.visible:focus-visible { opacity: 1 !important; }
     input-container back-to-bottom-fab button mat-icon { font-size: 15px !important; width: 15px !important; height: 15px !important; }
+    .desktop-settings-menu [data-gemini-refined-settings-item] .mat-mdc-menu-item-text {
+      display: flex;
+      align-items: center;
+      width: 100%;
+    }
+    .desktop-settings-menu [data-gemini-refined-settings-item] .gr-settings-icon,
+    [data-gemini-refined-settings-item].gr-gem-menu-item .gr-settings-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      margin-right: 8px;
+      flex-shrink: 0;
+      color: var(--gem-sys-color--on-surface, currentColor);
+    }
+    .desktop-settings-menu [data-gemini-refined-settings-item] .menu-entry-with-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    [data-gemini-refined-settings-item].gr-gem-menu-item {
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      width: 100%;
+      min-height: 36px;
+      margin: 0;
+      padding: 8px;
+      border: 0;
+      border-radius: 12px;
+      background: transparent;
+      color: var(--gem-sys-color--on-surface, inherit);
+      font: 400 14px/20px "Google Sans Flex", "Google Sans Text", "Google Sans", "Helvetica Neue", sans-serif;
+      text-align: left;
+      cursor: pointer;
+    }
+    [data-gemini-refined-settings-item].gr-gem-menu-item .gr-settings-icon {
+      margin-right: 12px;
+    }
+    [data-gemini-refined-settings-item].gr-gem-menu-item:hover,
+    [data-gemini-refined-settings-item].gr-gem-menu-item:focus-visible {
+      background: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 8%, transparent);
+      outline: none;
+    }
+    #gemini-refined-higher-limits {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 900;
+      font: 400 12px/1.45 "Google Sans Flex", "Google Sans Text", "Google Sans", sans-serif;
+    }
+    #gemini-refined-higher-limits .hl-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 1px solid color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 10%, transparent);
+      border-radius: 999px;
+      background: var(--gem-sys-color--surface-container-high, #f0f4f9);
+      box-shadow: 0 2px 8px rgba(0,0,0,.14);
+      font-size: 14px;
+      line-height: 1;
+      opacity: .8;
+      cursor: default;
+      transition: opacity .15s ease, transform .15s ease;
+    }
+    #gemini-refined-higher-limits:hover .hl-badge,
+    #gemini-refined-higher-limits:focus-within .hl-badge {
+      opacity: 1;
+      transform: scale(1.06);
+    }
+    #gemini-refined-higher-limits .hl-badge:focus-visible {
+      outline: 2px solid var(--gem-sys-color--primary, #0b57d0);
+      outline-offset: 2px;
+    }
+    #gemini-refined-higher-limits .hl-card {
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 10px);
+      width: max-content;
+      max-width: min(260px, calc(100vw - 32px));
+      padding: 10px 12px;
+      border: 1px solid color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 10%, transparent);
+      border-radius: 14px;
+      background: var(--gem-sys-color--surface-container-high, #f0f4f9);
+      color: var(--gem-sys-color--on-surface, #1f1f1f);
+      box-shadow: 0 6px 20px rgba(0,0,0,.18);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transform: translateY(4px);
+      transition: opacity .15s ease, transform .15s ease, visibility .15s ease;
+    }
+    #gemini-refined-higher-limits:hover .hl-card,
+    #gemini-refined-higher-limits:focus-within .hl-card {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+    }
+    #gemini-refined-higher-limits .hl-title {
+      margin: 0 0 3px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--gem-sys-color--on-surface, #1f1f1f);
+    }
+    #gemini-refined-higher-limits .hl-body {
+      margin: 0;
+      color: var(--gem-sys-color--on-surface-variant, #444746);
+    }
   `;
   document.head.append(pageStyle);
 
@@ -798,8 +910,16 @@ function pick(o) {
       .cdk-overlay-pane gem-menu[role="menu"][data-visible="true"]:not(:has([aria-expanded="true"])) {
         overflow: clip !important;
       }
+      #gemini-refined-higher-limits .hl-badge,
+      #gemini-refined-higher-limits .hl-card {
+        background: color-mix(in srgb, var(--gem-sys-color--surface, #fff) 84%, transparent) !important;
+        backdrop-filter: blur(16px) saturate(1.6);
+        -webkit-backdrop-filter: blur(16px) saturate(1.6);
+      }
       @media (prefers-reduced-transparency: reduce) {
-        ${menuGlassSelector} {
+        ${menuGlassSelector},
+        #gemini-refined-higher-limits .hl-badge,
+        #gemini-refined-higher-limits .hl-card {
           background: var(--gem-sys-color--surface, #fff) !important;
           backdrop-filter: none !important;
           -webkit-backdrop-filter: none !important;
@@ -871,6 +991,74 @@ function pick(o) {
   };
   applyGetAppVisibility(hideGetApp());
 
+  const ptTimeFormatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    hour: 'numeric',
+    minute: 'numeric',
+    hourCycle: 'h23',
+  });
+  const localTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  const ptClockMinutes = (now = new Date()) => {
+    const parts = ptTimeFormatter.formatToParts(now);
+    const hour = Number(parts.find(p => p.type === 'hour')?.value);
+    const minute = Number(parts.find(p => p.type === 'minute')?.value);
+    return Number.isFinite(hour) && Number.isFinite(minute) ? hour * 60 + minute : -1;
+  };
+  const isHigherLimitsWindow = (now = new Date()) => {
+    const mins = ptClockMinutes(now);
+    return mins >= 12 * 60 && mins < 22 * 60;
+  };
+  const higherLimitsExplainerText = (now = new Date()) => {
+    const base = 'Ask, create, and do more with higher Gemini usage limits from 12:00 pm to 10:00 pm PT';
+    const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const mins = ptClockMinutes(now);
+    if (mins < 0 || localTz === 'America/Los_Angeles') return `${base}.`;
+    const start = new Date(now.getTime() + (12 * 60 - mins) * 60000);
+    const end = new Date(now.getTime() + (22 * 60 - mins) * 60000);
+    return `${base} (${localTimeFormatter.format(start)}–${localTimeFormatter.format(end)} local).`;
+  };
+  const showHigherLimits = () => readPref('showHigherLimits', true);
+  let higherLimitsEl = null;
+  let higherLimitsBodyEl = null;
+  const applyHigherLimitsIndicator = (enabled = showHigherLimits()) => {
+    const now = new Date();
+    const active = Boolean(enabled) && isHigherLimitsWindow(now);
+    if (!active) {
+      higherLimitsEl?.remove();
+      higherLimitsEl = null;
+      higherLimitsBodyEl = null;
+      return;
+    }
+    if (!higherLimitsEl || !higherLimitsEl.isConnected) {
+      higherLimitsEl = document.createElement('div');
+      higherLimitsEl.id = 'gemini-refined-higher-limits';
+      const badge = document.createElement('button');
+      badge.type = 'button';
+      badge.className = 'hl-badge';
+      badge.textContent = '🔥';
+      badge.setAttribute('aria-label', 'Higher Gemini usage limits active');
+      badge.setAttribute('aria-describedby', 'gemini-refined-higher-limits-card');
+      const card = document.createElement('div');
+      card.id = 'gemini-refined-higher-limits-card';
+      card.className = 'hl-card';
+      card.setAttribute('role', 'tooltip');
+      const title = document.createElement('p');
+      title.className = 'hl-title';
+      title.textContent = 'Higher limits active';
+      higherLimitsBodyEl = document.createElement('p');
+      higherLimitsBodyEl.className = 'hl-body';
+      card.append(title, higherLimitsBodyEl);
+      higherLimitsEl.append(card, badge);
+      document.body.append(higherLimitsEl);
+    }
+    higherLimitsBodyEl.textContent = higherLimitsExplainerText(now);
+  };
+  applyHigherLimitsIndicator();
+  setInterval(() => applyHigherLimitsIndicator(), 30000);
+
   const responseWidthStyle = document.createElement('style');
   document.head.append(responseWidthStyle);
   const widerResponses = () => readPref('widerResponses', true);
@@ -900,6 +1088,9 @@ function pick(o) {
         padding-left: 0 !important;
         padding-right: 0 !important;
         box-sizing: border-box !important;
+      }
+      .conversation-container .markdown-main-panel .table-content table {
+        max-width: none !important;
       }
       .conversation-container .markdown-main-panel .table-footer {
         padding-left: 0 !important;
@@ -933,7 +1124,7 @@ function pick(o) {
         background: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 1%, transparent) !important;
       }
       body message-content .markdown-main-panel .table-content table {
-        display: table !important; width: 100% !important; margin: 0 !important; padding: 0 !important;
+        display: table !important; width: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important;
         border: 0 !important; border-collapse: collapse !important; border-spacing: 0 !important;
         font-size: calc(var(--gm-chat-font-size, 16px) * .94) !important; line-height: 1.5 !important;
       }
@@ -1147,7 +1338,8 @@ function pick(o) {
   const thinking = () => GM_getValue('thinking', '').trim();
 
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const newChat = () => /^\/app\/?$/.test(location.pathname);
+  const newChat = (path = location.pathname) => /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(path);
+  const routeKey = (path = location.pathname) => (newChat(path) ? '__new_chat__' : path);
   const visible = el => el && el.getClientRects().length > 0;
   const picker = () => [...document.querySelectorAll('button[aria-label]')]
     .find(el => visible(el) && /^Open mode picker\b/i.test(el.getAttribute('aria-label')));
@@ -1215,8 +1407,12 @@ function pick(o) {
     const submenu = [...document.querySelectorAll('[role="menuitem"]')]
       .find(el => visible(el) && el.getAttribute('value') === 'thinking_level');
     if (submenu) {
-      submenu.click();
+      let lastClick = 0;
       levels = await waitHere(() => {
+        if (submenu.getAttribute('aria-expanded') !== 'true' && Date.now() - lastClick >= 300) {
+          lastClick = Date.now();
+          submenu.click();
+        }
         const items = options().filter(el => !el.hasAttribute('data-mode-id'));
         return items.length ? items.map(el => ({
           name: label(el),
@@ -1428,6 +1624,13 @@ function pick(o) {
     getAppHidden.checked = hideGetApp();
     getAppLabel.append(getAppHidden, document.createTextNode('Hide “Get app” button'));
     dialog.append(getAppLabel);
+    const higherLimitsLabel = document.createElement('label');
+    higherLimitsLabel.className = 'toggle';
+    const higherLimitsEnabled = document.createElement('input');
+    higherLimitsEnabled.type = 'checkbox';
+    higherLimitsEnabled.checked = showHigherLimits();
+    higherLimitsLabel.append(higherLimitsEnabled, document.createTextNode('Show higher limits indicator (🔥 12–10 pm PT)'));
+    dialog.append(higherLimitsLabel);
     const note = document.createElement('p');
     note.textContent = 'Appearance changes preview immediately; Save keeps them. Model and thinking defaults apply to new chats. Save also applies the thinking setting to this chat.';
     note.className = 'note';
@@ -1479,6 +1682,7 @@ function pick(o) {
     previewToggle(feedbackHidden, 'hideFeedback', applyFeedbackVisibility);
     previewToggle(tooltipsHidden, 'hideTooltips', applyTooltipVisibility);
     previewToggle(getAppHidden, 'hideGetApp', applyGetAppVisibility);
+    previewToggle(higherLimitsEnabled, 'showHigherLimits', applyHigherLimitsIndicator);
     const actions = document.createElement('div');
     actions.className = 'actions';
     const cancel = document.createElement('button');
@@ -1512,6 +1716,8 @@ function pick(o) {
       applyTooltipVisibility(tooltipsHidden.checked);
       GM_setValue('hideGetApp', getAppHidden.checked);
       applyGetAppVisibility(getAppHidden.checked);
+      GM_setValue('showHigherLimits', higherLimitsEnabled.checked);
+      applyHigherLimitsIndicator(higherLimitsEnabled.checked);
       GM_setValue('alwaysExpandMessages', expandEnabled.checked);
       applyExpandMessages(expandEnabled.checked);
       GM_setValue('glassEffects', masterGlassEnabled.checked);
@@ -1543,6 +1749,7 @@ function pick(o) {
       applyFeedbackVisibility(hideFeedback());
       applyTooltipVisibility(hideTooltips());
       applyGetAppVisibility(hideGetApp());
+      applyHigherLimitsIndicator(showHigherLimits());
       applyCodeTheme(codeTheme());
       applyFonts();
       dialog.remove();
@@ -1554,13 +1761,158 @@ function pick(o) {
     if (message?.type === 'gemini-refined:open-settings') void showSettings();
   });
 
-  async function apply(path) {
-    if (location.pathname !== path) return;
+  const buildSettingsMenuIcon = () => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '20');
+    svg.setAttribute('height', '20');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.7');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    for (const [x1, y1, x2, y2] of [[4, 7, 20, 7], [4, 12, 20, 12], [4, 17, 20, 17]]) {
+      const line = document.createElementNS(ns, 'line');
+      line.setAttribute('x1', String(x1));
+      line.setAttribute('y1', String(y1));
+      line.setAttribute('x2', String(x2));
+      line.setAttribute('y2', String(y2));
+      svg.append(line);
+    }
+    for (const [cx, cy] of [[9, 7], [15, 12], [11, 17]]) {
+      const circle = document.createElementNS(ns, 'circle');
+      circle.setAttribute('cx', String(cx));
+      circle.setAttribute('cy', String(cy));
+      circle.setAttribute('r', '2');
+      circle.setAttribute('fill', 'var(--gem-sys-color--surface, #fff)');
+      svg.append(circle);
+    }
+    return svg;
+  };
+  const settingsMenuSignature = /\b(?:usage limits|manage subscription|personal context|media watermark|developer mode|keyboard shortcuts|data (?:and|&) privacy|send feedback)\b/i;
+  const isSettingsMenu = menu => {
+    if (!menu || menu.querySelector('[data-mode-id]')) return false;
+    if (menu.matches('.desktop-settings-menu')) return true;
+    const text = menu.innerText || menu.textContent || '';
+    if (!settingsMenuSignature.test(text)) return false;
+    const hasPrefsOrPrivacy = /\b(?:preferences|data (?:and|&) privacy|account)\b/i.test(text);
+    const itemCount = menu.querySelectorAll('[role="menuitem"], gem-menu-item').length;
+    return hasPrefsOrPrivacy && itemCount >= 3;
+  };
+  const closeSettingsMenu = menu => {
+    const esc = () => new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true });
+    menu.dispatchEvent(esc());
+    document.dispatchEvent(esc());
+    document.querySelector('.cdk-overlay-backdrop')?.click();
+    const trigger = document.querySelector('[aria-expanded="true"][aria-controls="' + CSS.escape(menu.id || '') + '"]')
+      || document.querySelector('.mavatar-settings-button [aria-expanded="true"], [data-test-id="settings-and-help-button"][aria-expanded="true"]');
+    if (trigger) trigger.dispatchEvent(esc());
+  };
+  const injectSettingsMenuItem = menu => {
+    if (!visible(menu) || !isSettingsMenu(menu) || menu.querySelector('[data-gemini-refined-settings-item]')) return;
+    const isMatMenu = menu.matches('.mat-mdc-menu-panel');
+    const container = (isMatMenu && menu.querySelector('.mat-mdc-menu-content')) || menu;
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.setAttribute('role', 'menuitem');
+    item.setAttribute('tabindex', '0');
+    item.setAttribute('data-gemini-refined-settings-item', 'true');
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'gr-settings-icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.append(buildSettingsMenuIcon());
+    if (isMatMenu) {
+      item.className = 'mat-mdc-menu-item mat-focus-indicator lm-enabled lm-menu-item-theme';
+      const textSpan = document.createElement('span');
+      textSpan.className = 'mat-mdc-menu-item-text';
+      const badgeWrap = document.createElement('div');
+      badgeWrap.className = 'menu-entry-with-badge';
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'gds-body-s gem-menu-item-label';
+      labelSpan.textContent = 'Gemini Refined';
+      badgeWrap.append(labelSpan);
+      textSpan.append(iconWrap, badgeWrap);
+      item.append(textSpan);
+    } else {
+      item.className = 'gr-gem-menu-item';
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'gr-settings-label';
+      labelSpan.textContent = 'Gemini Refined';
+      // Match sibling gem-menu-item spacing and typography dynamically.
+      const sibling = container.querySelector('gem-menu-item, [role="menuitem"]');
+      const siblingBox = sibling?.querySelector('gem-menu-item-content') || sibling;
+      const siblingLabel = sibling?.querySelector('.label, .gem-menu-item-label') || siblingBox;
+      if (siblingBox && siblingBox.getBoundingClientRect().height > 0) {
+        const cs = getComputedStyle(siblingBox);
+        item.style.padding = cs.padding;
+        item.style.borderRadius = cs.borderRadius;
+        item.style.minHeight = cs.minHeight !== 'auto' && cs.minHeight !== '0px' ? cs.minHeight : `${Math.round(siblingBox.getBoundingClientRect().height)}px`;
+        if (cs.gap && cs.gap !== 'normal') {
+          item.style.gap = cs.gap;
+          iconWrap.style.marginRight = '0';
+        }
+      }
+      if (siblingLabel) {
+        const lcs = getComputedStyle(siblingLabel);
+        labelSpan.style.fontFamily = lcs.fontFamily;
+        labelSpan.style.fontSize = lcs.fontSize;
+        labelSpan.style.fontWeight = lcs.fontWeight;
+        labelSpan.style.lineHeight = lcs.lineHeight;
+        labelSpan.style.color = lcs.color;
+      }
+      item.append(iconWrap, labelSpan);
+    }
+    item.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSettingsMenu(menu);
+      setTimeout(() => void showSettings(), 60);
+    });
+    const menuItems = [...container.querySelectorAll('gem-menu-item, [role="menuitem"]')];
+    const afterAnchor = menuItems.find(el => /\bkeyboard shortcuts\b/i.test(el.textContent || ''))
+      || menuItems.find(el => /\bdeveloper mode\b/i.test(el.textContent || ''))
+      || menuItems.find(el => /\btheme\b/i.test(el.textContent || ''));
+    const afterTarget = afterAnchor?.closest('.nested-menu-item-wrapper') || afterAnchor;
+    if (afterTarget && container.contains(afterTarget)) {
+      afterTarget.insertAdjacentElement('afterend', item);
+      return;
+    }
+    const headers = [...container.querySelectorAll('.settings-menu-section-header, .gem-menu-header, [role="presentation"]')];
+    const dataHeader = headers.find(h => /^\s*data\s*(?:&|and)\s*privacy\s*$/i.test(h.textContent || ''));
+    if (dataHeader) dataHeader.insertAdjacentElement('beforebegin', item);
+    else container.append(item);
+  };
+  let settingsMenuFrame = 0;
+  const syncSettingsMenus = () => {
+    settingsMenuFrame = 0;
+    for (const menu of document.querySelectorAll('.cdk-overlay-pane [role="menu"], .mat-mdc-menu-panel.desktop-settings-menu, gem-menu[role="menu"]')) {
+      injectSettingsMenuItem(menu);
+    }
+  };
+  const scheduleSettingsMenuSync = () => {
+    if (!settingsMenuFrame) settingsMenuFrame = requestAnimationFrame(syncSettingsMenus);
+  };
+  const settingsMenuObserver = new MutationObserver(records => {
+    const relevant = records.some(record => {
+      if (record.type === 'attributes') return record.target.matches('[role="menu"]');
+      if (record.target.nodeType === Node.ELEMENT_NODE && record.target.closest('[role="menu"]')) return true;
+      return [...record.addedNodes].some(node =>
+        node.nodeType === Node.ELEMENT_NODE &&
+        (node.matches('[role="menu"], .cdk-overlay-pane, gem-menu-item') || node.querySelector('[role="menu"], gem-menu-item')));
+    });
+    if (relevant) scheduleSettingsMenuSync();
+  });
+  settingsMenuObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-visible'] });
+  syncSettingsMenus();
+
+  async function apply(key) {
+    if (routeKey() !== key) return;
     const desiredModel = newChat() ? model() : '';
     const desiredThinking = thinking();
     if (!desiredModel && !desiredThinking) return;
     const waitFor = async (find, deadline) => {
-      while (Date.now() < deadline && location.pathname === path) {
+      while (Date.now() < deadline && routeKey() === key) {
         const result = find();
         if (result) return result;
         await sleep(100);
@@ -1577,8 +1929,15 @@ function pick(o) {
     conceal.textContent = 'bard-mode-switcher .cdk-overlay-popover { opacity: 0 !important; }';
     document.head.append(conceal);
     try {
-      setPickerOpen(button, true);
-      if (!await waitFor(() => showModelOptions().length, deadline)) return;
+      let lastOpenAttempt = 0;
+      if (!await waitFor(() => {
+        const current = picker();
+        if (current && current.getAttribute('aria-expanded') !== 'true' && Date.now() - lastOpenAttempt >= 300) {
+          lastOpenAttempt = Date.now();
+          setPickerOpen(current, true);
+        }
+        return showModelOptions().length;
+      }, deadline)) return;
 
       if (desiredModel) {
         const choice = options().find(el => el.hasAttribute('data-mode-id') && matchesModel(el, desiredModel));
@@ -1591,8 +1950,15 @@ function pick(o) {
           button = await waitFor(picker, deadline);
           if (!button) return;
           await waitFor(() => button.getAttribute('aria-expanded') !== 'true', deadline);
-          setPickerOpen(button, true);
-          if (!await waitFor(() => showModelOptions().some(el => el.getAttribute('aria-checked') === 'true' && matchesModel(el, desiredModel)), deadline)) {
+          lastOpenAttempt = 0;
+          if (!await waitFor(() => {
+            const current = picker();
+            if (current && current.getAttribute('aria-expanded') !== 'true' && Date.now() - lastOpenAttempt >= 300) {
+              lastOpenAttempt = Date.now();
+              setPickerOpen(current, true);
+            }
+            return showModelOptions().some(el => el.getAttribute('aria-checked') === 'true' && matchesModel(el, desiredModel));
+          }, deadline)) {
             console.warn('[Gemini defaults] Could not confirm model:', desiredModel);
             return;
           }
@@ -1604,8 +1970,16 @@ function pick(o) {
           console.warn('[Gemini defaults] Thinking level unavailable for this model.');
           return;
         }
-        submenu.click();
-        const choice = await waitFor(() => matching(options().filter(el => !el.hasAttribute('data-mode-id')), desiredThinking), deadline);
+        let lastSubClick = 0;
+        const levelOptions = await waitFor(() => {
+          if (submenu.getAttribute('aria-expanded') !== 'true' && Date.now() - lastSubClick >= 300) {
+            lastSubClick = Date.now();
+            submenu.click();
+          }
+          const items = options().filter(el => !el.hasAttribute('data-mode-id'));
+          return items.length ? items : null;
+        }, deadline);
+        const choice = levelOptions && matching(levelOptions, desiredThinking);
         if (!choice || choice.getAttribute('aria-disabled') === 'true') {
           console.warn('[Gemini defaults] Thinking level unavailable:', desiredThinking);
           return;
@@ -1617,7 +1991,7 @@ function pick(o) {
         }
       }
     } finally {
-      if (location.pathname === path) setPickerOpen(picker(), false);
+      if (routeKey() === key) setPickerOpen(picker(), false);
       const closeDeadline = Date.now() + 1000;
       while (options().length && Date.now() < closeDeadline) {
         await sleep(25);
@@ -1628,8 +2002,8 @@ function pick(o) {
 
   let defaultsApplied = Promise.resolve();
   function queueDefaults() {
-    const path = location.pathname;
-    defaultsApplied = defaultsApplied.then(() => apply(path));
+    const key = routeKey();
+    defaultsApplied = defaultsApplied.then(() => apply(key));
   }
 
   const sendUrlQuery = () => {
@@ -1674,11 +2048,11 @@ function pick(o) {
   };
   sendUrlQuery();
 
-  let previousPath = null;
+  let previousRoute = null;
   function checkRoute() {
-    const path = location.pathname;
-    if (path !== previousPath) {
-      previousPath = path;
+    const key = routeKey();
+    if (key !== previousRoute) {
+      previousRoute = key;
       if (newChat()) queueDefaults();
     }
   }

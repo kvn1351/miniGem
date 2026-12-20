@@ -1,8 +1,8 @@
 // Runs in a private WKContentWorld. No native functions are exposed to the page.
 (() => {
   if (location.origin !== 'https://gemini.google.com') return;
-  const isChat = () => /^\/(?:u\/\d+\/)?app(?:\/|$)/.test(location.pathname);
-  const isNew = () => /^\/(?:u\/\d+\/)?app\/?$/.test(location.pathname);
+  const isChat = () => /^\/(?:u\/\d+\/)?(?:$|app(?:\/|$))/.test(location.pathname);
+  const isNew = () => /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(location.pathname);
   const editor = () => document.querySelector('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], [aria-label="Enter a prompt for Gemini"]');
   const previews = () => document.querySelectorAll('uploader-file-preview');
   const signIn = () => [...document.querySelectorAll('a[href], button')]
@@ -87,6 +87,5 @@
       attaching = false;
     }
   };
-  if (!isChat()) return;
   // GEMINI_REFINED
 })();
