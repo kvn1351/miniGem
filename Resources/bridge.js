@@ -68,24 +68,17 @@
       transform: translateY(38px) !important;
     }
 
-    /* Liquid Glass styling for Gemini's Settings menu, More popover (Videos/Labs), and overlay menus */
+    /* Liquid Glass styling for Gemini Refined Settings dialog & compact Settings/More popovers
+       (leaves gem-menu, mat-mdc-menu-panel, at-mentions, and luminous-hover-card to gemini-refined) */
     [data-minigem-glass-popover="1"],
-    .cdk-overlay-pane gem-menu[role="menu"],
-    .cdk-overlay-pane .mat-mdc-menu-panel,
-    .cdk-overlay-pane [role="menu"],
-    .cdk-overlay-pane .desktop-settings-menu,
     #gemini-defaults-dialog {
-      background: var(--minigem-popover-bg, rgba(255, 255, 255, 0.66)) !important;
-      background-color: var(--minigem-popover-bg, rgba(255, 255, 255, 0.66)) !important;
-      backdrop-filter: blur(24px) saturate(185%) !important;
-      -webkit-backdrop-filter: blur(24px) saturate(185%) !important;
-      box-shadow: var(--minigem-popover-shadow, 0 12px 36px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.55)) !important;
-      border-color: transparent !important;
+      background: var(--minigem-popover-bg, rgba(255, 255, 255, 0.76)) !important;
+      background-color: var(--minigem-popover-bg, rgba(255, 255, 255, 0.76)) !important;
+      backdrop-filter: blur(22px) saturate(175%) !important;
+      -webkit-backdrop-filter: blur(22px) saturate(175%) !important;
+      box-shadow: var(--minigem-popover-shadow, 0 12px 32px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.50)) !important;
     }
-    [data-minigem-popover-inner="1"],
-    .cdk-overlay-pane .mat-mdc-menu-content,
-    .cdk-overlay-pane .mat-mdc-menu-panel > div,
-    .cdk-overlay-pane gem-menu > div {
+    [data-minigem-popover-inner="1"] {
       background: transparent !important;
       background-color: transparent !important;
     }
@@ -153,27 +146,28 @@
       flex: 0 0 var(--minigem-sidebar-width) !important;
       overflow-x: hidden !important;
     }
-    /* Generalize fluid sizing across ALL sidebar containers, buttons, nav links, and chat rows */
-    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] *:not(svg):not(path):not(mat-icon):not(img) {
-      max-width: -webkit-fill-available !important;
-      box-sizing: border-box !important;
-    }
+    /* Keep sidebar columns fluid without ever affecting popovers/menus mounted inside the sidebar */
     [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-fill="1"],
     [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-static-host="1"],
     [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-unified-scroll="1"] {
       width: 100% !important;
       min-width: 0 !important;
       max-width: 100% !important;
+      box-sizing: border-box !important;
     }
-    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-inset="1"],
-    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] :is(a, [role="listitem"], .conversation, .side-nav-action-button) {
-      width: -webkit-fill-available !important;
+    /* Keep inset sidebar buttons/rows cleanly inside symmetric left & right margins */
+    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-row="1"] {
+      width: auto !important;
       min-width: 0 !important;
-      max-width: -webkit-fill-available !important;
+      max-width: calc(100% - 20px) !important;
+      margin-right: 10px !important;
+      box-sizing: border-box !important;
     }
-    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] :is(button, [role="button"]) {
+    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-inset="1"] {
+      width: 100% !important;
       min-width: 0 !important;
-      max-width: -webkit-fill-available !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     [data-minigem-pane-offset="1"] {
       margin-left: var(--minigem-sidebar-width) !important;
@@ -472,6 +466,7 @@
     document.querySelectorAll('[data-minigem-custom-width="1"]').forEach(el => el.removeAttribute('data-minigem-custom-width'));
     document.querySelectorAll('[data-minigem-sidebar-fill="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-fill'));
     document.querySelectorAll('[data-minigem-sidebar-inset="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-inset'));
+    document.querySelectorAll('[data-minigem-sidebar-row="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-row'));
     if (activePaneOffset) {
       activePaneOffset.removeAttribute('data-minigem-pane-offset');
       activePaneOffset = null;
@@ -486,16 +481,29 @@
     const prevRect = sidebar.getBoundingClientRect();
     const prevW = prevRect.width;
     if (prevW < 140) return;
+
+    const isInsideOverlay = (el) => Boolean(el.closest('[popover], [role="menu"], [role="dialog"], .cdk-overlay-pane, gem-menu'));
+
     for (const child of sidebar.querySelectorAll('*')) {
-      if (child.hasAttribute('data-minigem-sidebar-fill') || child.hasAttribute('data-minigem-sidebar-inset')) continue;
+      if (isInsideOverlay(child)) continue;
+      if (child.hasAttribute('data-minigem-sidebar-fill')
+        || child.hasAttribute('data-minigem-sidebar-inset')
+        || child.hasAttribute('data-minigem-sidebar-row')) continue;
       const tag = child.tagName;
       if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'MAT-ICON') continue;
       const cr = child.getBoundingClientRect();
-      if (cr.width < 120) continue;
+      if (cr.width < 110) continue;
+
+      const isInteractiveRow = child.matches('a, button, [role="listitem"], [role="button"], .conversation, .side-nav-action-button');
+      if (isInteractiveRow && cr.height >= 24 && cr.height <= 64) {
+        child.setAttribute('data-minigem-sidebar-row', '1');
+        continue;
+      }
+
       const leftInset = cr.left - prevRect.left;
-      if (leftInset <= 2 && cr.width >= prevW - 4) {
+      if (leftInset <= 2 && cr.width >= prevW - 4 && cr.width <= prevW + 4) {
         child.setAttribute('data-minigem-sidebar-fill', '1');
-      } else if (cr.width >= prevW - 48) {
+      } else if (leftInset <= 14 && cr.width >= prevW - 48 && cr.width <= prevW + 4) {
         child.setAttribute('data-minigem-sidebar-inset', '1');
       }
     }
@@ -866,40 +874,47 @@
     }
 
     const candidates = new Set();
-    // Angular CDK overlay panes (More menu, Settings menu, model picker, overflow menus, dialogs)
-    document.querySelectorAll('.cdk-overlay-pane').forEach((pane) => {
-      if (pane.classList.contains('mat-mdc-tooltip-panel') || pane.querySelector('mat-tooltip-component')) return;
-      const r = pane.getBoundingClientRect();
-      if (r.width < 80 || r.height < 40 || r.width > 760) return;
-      // Find the visible card/surface inside the pane (often a child with background or border-radius)
-      let surface = pane.querySelector('gem-menu, .mat-mdc-menu-panel, .mat-mdc-dialog-surface, .mdc-dialog__surface, [role="menu"], [role="dialog"], .desktop-settings-menu');
-      if (!surface) {
-        const descendants = [pane, ...pane.querySelectorAll('*')];
-        for (const el of descendants) {
-          const cs = getComputedStyle(el);
-          const bg = parseRGBA(cs.backgroundColor);
-          const br = parseFloat(cs.borderTopLeftRadius || '0');
-          const er = el.getBoundingClientRect();
-          if (bg && bg.a >= 0.65 && er.width >= 80 && er.height >= 40 && (br >= 8 || el === pane.firstElementChild)) {
-            surface = el;
-            break;
-          }
+    const isManagedByRefined = (el) => Boolean(
+      el.matches?.('gem-menu, .mat-mdc-menu-panel, .at-mentions-v2-panel, .luminous-hover-card')
+      || el.querySelector?.('gem-menu, .mat-mdc-menu-panel, .at-mentions-v2-panel, .luminous-hover-card')
+    );
+
+    // Inspect only compact, explicitly rounded menu/popover cards (Settings, More -> Videos/Labs)
+    // Never style outer sharp-cornered .cdk-overlay-pane containers or large portal wrappers.
+    const findRoundedMenuCard = (root) => {
+      if (!root || isManagedByRefined(root)) return null;
+      const nodes = [root, ...root.querySelectorAll('*')];
+      for (const el of nodes) {
+        if (el.tagName === 'BUTTON' || el.tagName === 'A' || el.tagName === 'SVG') continue;
+        const cs = getComputedStyle(el);
+        const br = parseFloat(cs.borderTopLeftRadius || '0');
+        if (br < 12) continue;
+        const bg = parseRGBA(cs.backgroundColor);
+        if (!bg || bg.a < 0.7) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width >= 100 && r.width <= 380 && r.height >= 44 && r.height <= 560) {
+          return el;
         }
       }
-      if (surface) candidates.add(surface);
+      return null;
+    };
+
+    document.querySelectorAll('.cdk-overlay-pane').forEach((pane) => {
+      if (pane.classList.contains('mat-mdc-tooltip-panel') || pane.querySelector('mat-tooltip-component')) return;
+      if (isManagedByRefined(pane)) return;
+      const card = findRoundedMenuCard(pane);
+      if (card) candidates.add(card);
     });
 
-    // Native HTML Popover API overlays (used by newer Gemini More / Settings popovers)
     try {
       document.querySelectorAll('[popover]:popover-open').forEach((pop) => {
-        const r = pop.getBoundingClientRect();
-        if (r.width >= 80 && r.height >= 40 && r.width <= 760) candidates.add(pop);
+        const card = findRoundedMenuCard(pop);
+        if (card) candidates.add(card);
       });
     } catch (_) {}
 
     for (const surface of candidates) {
       surface.setAttribute('data-minigem-glass-popover', '1');
-      // Clear opaque neutral wrapper backgrounds inside the popover so Liquid Glass shines through cleanly
       for (const child of surface.querySelectorAll('*')) {
         if (child.hasAttribute('data-minigem-popover-inner')) continue;
         const tag = child.tagName;
