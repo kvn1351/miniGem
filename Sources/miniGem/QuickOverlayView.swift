@@ -274,16 +274,16 @@ struct QuickOverlayView: View {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(
                             colorScheme == .dark
-                                ? Color.white.opacity(0.12)
-                                : Color.white.opacity(0.58)
+                                ? Color.black.opacity(0.28)
+                                : Color.black.opacity(0.085)
                         )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(
                             colorScheme == .dark
-                                ? Color.white.opacity(0.16)
-                                : Color.black.opacity(0.08),
+                                ? Color.white.opacity(0.11)
+                                : Color.black.opacity(0.09),
                             lineWidth: 0.75
                         )
                 )

@@ -131,6 +131,7 @@ final class QuickOverlayController: ObservableObject {
     var onDidActivateOverlayOnly: (() -> Void)?
 
     private let panel: FloatingAssistantPanel
+    private var glassBackground: NSView?
     private let panelWidth: CGFloat = 580
     private var currentHeight: CGFloat = 74
     private var hasPositionedOnce = false
@@ -219,6 +220,7 @@ final class QuickOverlayController: ObservableObject {
             let glass = NSGlassEffectView(frame: initialBounds)
             glass.style = .regular
             glass.cornerRadius = 26
+            glass.tintColor = NSColor.white.withAlphaComponent(0.54)
             glass.wantsLayer = true
             glass.layer?.backgroundColor = NSColor.clear.cgColor
             glass.layer?.cornerRadius = 26
@@ -226,6 +228,7 @@ final class QuickOverlayController: ObservableObject {
             glass.layer?.masksToBounds = true
             glass.contentView = dropContainer
             panel.contentView = glass
+            glassBackground = glass
         } else {
             panel.hasShadow = true
             let vfx = NSVisualEffectView(frame: initialBounds)
@@ -271,6 +274,11 @@ final class QuickOverlayController: ObservableObject {
     func applyAppearance(isDark: Bool) {
         isDarkMode = isDark
         panel.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if #available(macOS 26.0, *), let glass = glassBackground as? NSGlassEffectView {
+            glass.tintColor = isDark
+                ? NSColor(white: 0.14, alpha: 0.34)
+                : NSColor.white.withAlphaComponent(0.54)
+        }
     }
 
     func warmUp() {
