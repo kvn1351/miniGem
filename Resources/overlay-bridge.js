@@ -945,11 +945,86 @@
   }
 
   let attaching = false;
+  let attachGeneration = 0;
+
+  const findAttachmentPreviews = () => {
+    const direct = previews();
+    if (direct.length) return direct;
+    const composerRoot = document.querySelector('input-area-v2, .input-area-container, fieldset');
+    if (!composerRoot) return [];
+    return [...composerRoot.querySelectorAll('[class*="file-preview"], [class*="attachment-preview"], [data-test-id*="file-preview"]')]
+      .filter(el => el.getClientRects().length > 0 && !el.closest('message-content'));
+  };
+
+  const findRemoveButtonInPreview = (preview) => {
+    const checkList = (root) => {
+      const controls = queryAllDeep(root, 'gem-icon-button, button, [role="button"]');
+      // Priority 1: explicit remove / delete / cancel / close label or close icon
+      const explicit = controls.find((el) => {
+        if (isDisabledControl(el)) return false;
+        const inner = el.shadowRoot?.querySelector('button');
+        const meta = [
+          el.getAttribute('aria-label'),
+          inner?.getAttribute('aria-label'),
+          el.getAttribute('mattooltip'),
+          el.getAttribute('title'),
+          inner?.getAttribute('title'),
+          el.getAttribute('data-test-id'),
+          inner?.getAttribute('data-test-id'),
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (/\b(remove|delete|cancel|close|dismiss|clear)\b/.test(meta)) return true;
+        const icon = el.querySelector('mat-icon') || el.shadowRoot?.querySelector('mat-icon');
+        const iconName = ((icon?.textContent || '') + ' ' + (icon?.getAttribute('fonticon') || '')).trim().toLowerCase();
+        return /\b(close|cancel|clear|delete)\b/.test(iconName);
+      });
+      if (explicit) return explicit;
+      // Priority 2: compact icon-only button (usually the top-right ✕ badge, not the large thumbnail)
+      return controls.find((el) => {
+        if (isDisabledControl(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.width <= 40 && r.height > 0 && r.height <= 40 && !el.querySelector('img');
+      }) || null;
+    };
+
+    return checkList(preview) || (preview.parentElement ? checkList(preview.parentElement) : null);
+  };
+
+  const clearAllAttachments = async () => {
+    if (attaching) {
+      await wait(() => !attaching, 8000);
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const items = findAttachmentPreviews();
+      if (!items.length) break;
+      for (const preview of items) {
+        preview.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        preview.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        await sleep(30);
+        const removeBtn = findRemoveButtonInPreview(preview);
+        if (removeBtn) {
+          clickControl(removeBtn);
+        }
+      }
+      const cleared = await wait(() => findAttachmentPreviews().length === 0, 900);
+      if (cleared) break;
+    }
+    // Reset file inputs so re-attaching the exact same file fires 'change' cleanly
+    document.querySelectorAll('input[type="file"]').forEach((input) => {
+      try { input.value = ''; } catch (_) {}
+    });
+    pushState(true);
+  };
 
   const attachFile = async (value) => {
     if (signInControl()) return 'sign-in-required';
+    const myGen = ++attachGeneration;
     if (attaching) {
       await wait(() => !attaching, 20000);
+    }
+    if (myGen !== attachGeneration) return '';
+    if (findAttachmentPreviews().length > 0) {
+      await clearAllAttachments();
+      if (myGen !== attachGeneration) return '';
     }
     attaching = true;
     try {
@@ -1006,11 +1081,17 @@
         return null;
       }, 30000);
       pushState(true);
+      if (myGen !== attachGeneration) {
+        return '';
+      }
       if (done) return '';
       if (signInControl()) return 'sign-in-required';
       return 'Gemini didn’t finish uploading the image.';
     } finally {
       attaching = false;
+      if (myGen !== attachGeneration && findAttachmentPreviews().length > 0) {
+        setTimeout(() => void clearAllAttachments(), 50);
+      }
     }
   };
 
@@ -1049,11 +1130,8 @@
       return await attachFile(payload);
     }
     if (action === 'clear-attachment') {
-      for (const preview of previews()) {
-        const removeBtn = preview.querySelector('button[aria-label*="Remove" i], button[aria-label*="Delete" i], button');
-        if (removeBtn) removeBtn.click();
-      }
-      pushState(true);
+      attachGeneration++;
+      await clearAllAttachments();
       return '';
     }
     if (action === 'stop') {
@@ -1096,8 +1174,12 @@
         if (attaching) {
           await wait(() => !attaching, 30000);
         }
+        // If user removed the image before sending, guarantee no stale attachment remains in Gemini's composer!
+        if (!payload?.image && findAttachmentPreviews().length > 0) {
+          await clearAllAttachments();
+        }
         // If payload includes an image that wasn't pre-uploaded yet, upload it now
-        if (payload?.image && previews().length === 0) {
+        if (payload?.image && findAttachmentPreviews().length === 0) {
           const err = await attachFile(payload.image);
           if (err) return err;
         }
