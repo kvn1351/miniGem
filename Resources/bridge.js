@@ -68,16 +68,32 @@
       transform: translateY(38px) !important;
     }
 
-    /* Keep pinned primary nav buttons (Library, Images, Scheduled, Customise, More) static like New chat */
-    [data-minigem-pinned-nav="1"] {
-      flex: 0 0 auto !important;
-      margin-left: var(--minigem-pin-ml, 0px) !important;
-      margin-right: var(--minigem-pin-mr, 0px) !important;
+    /* Static top nav (New chat, Library, Images, Scheduled, Customise, More) + ONE unified scrollable area for Notebooks + All */
+    [data-minigem-static-host="1"] {
+      display: flex !important;
+      flex-direction: column !important;
+      overflow: hidden !important;
+      min-height: 0 !important;
     }
-    [data-minigem-scroll-pane="1"] {
+    [data-minigem-static-item="1"] {
+      flex: 0 0 auto !important;
+    }
+    [data-minigem-unified-scroll="1"] {
       flex: 1 1 auto !important;
       min-height: 0 !important;
       overflow-y: auto !important;
+      overflow-x: hidden !important;
+    }
+    [data-minigem-unified-scroll="1"] > * {
+      flex: 0 0 auto !important;
+      overflow: visible !important;
+      height: auto !important;
+      max-height: none !important;
+    }
+    [data-minigem-unified-scroll="1"] [data-minigem-unscroll="1"] {
+      overflow: visible !important;
+      height: auto !important;
+      max-height: none !important;
     }
 
     /* Resizable sidebar width override (applied only when expanded) */
@@ -471,110 +487,112 @@
 
   const pinSidebarNavButtons = (sidebar) => {
     if (!sidebar) return;
-    if (sidebar.querySelector('[data-minigem-pinned-nav="1"]')) return;
+    const existingUnified = sidebar.querySelector('[data-minigem-unified-scroll="1"]');
+    if (existingUnified) {
+      // Keep any newly-hydrated inner scroll containers flattened into the one unified scroller
+      for (const el of existingUnified.querySelectorAll('*')) {
+        const oy = getComputedStyle(el).overflowY;
+        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+          el.setAttribute('data-minigem-unscroll', '1');
+        }
+      }
+      return;
+    }
 
-    // 1. Find the actual primary nav buttons (Library, Images, Scheduled, Customise, More) bottom-up
-    const navLabelRe = /^(library|images|scheduled|customise|customize|more|gems|explore gems|my stuff)$/i;
     const cleanText = (el) => {
       const clone = el.cloneNode(true);
       clone.querySelectorAll('mat-icon, svg, .cdk-visually-hidden, .sr-only').forEach(n => n.remove());
       return (clone.textContent || '').replace(/\s+/g, ' ').trim();
     };
 
-    const navMatches = [];
+    // 1. Find primary nav buttons (Library, Images, Scheduled, Customise, More)
+    const navLabelRe = /^(library|images|scheduled|customise|customize|more)$/i;
+    const navEls = [];
     for (const el of sidebar.querySelectorAll('a, button, [role="button"], [role="link"], [role="listitem"]')) {
       const r = el.getBoundingClientRect();
-      if (r.height < 18 || r.height > 64 || r.width < 40) continue;
-      const t = cleanText(el);
-      if (navLabelRe.test(t)) {
-        // Avoid adding both an inner button and its outer listitem for the same item
-        if (!navMatches.some(m => m.contains(el) || el.contains(m))) {
-          navMatches.push(el);
-        }
-      }
+      if (r.height < 16 || r.height > 64 || r.width < 40) continue;
+      if (navLabelRe.test(cleanText(el))) navEls.push(el);
     }
-    if (!navMatches.length) return;
+    if (!navEls.length) return;
 
-    // 2. Find the nearest scrollable ancestor inside the sidebar containing these buttons
-    let scrollEl = null;
-    let cur = navMatches[0].parentElement;
-    while (cur && cur !== sidebar && sidebar.contains(cur)) {
-      const oy = getComputedStyle(cur).overflowY;
-      if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
-        scrollEl = cur;
-        break;
-      }
-      cur = cur.parentElement;
+    // 2. Find the Notebooks label and All/Chats label (wait until hydrated so we split cleanly)
+    let notebooksEl = null;
+    let allEl = null;
+    for (const el of sidebar.querySelectorAll('h1, h2, h3, h4, span, div, p, button, a')) {
+      if (el.children.length > 2) continue;
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!notebooksEl && /^notebooks$/i.test(t)) notebooksEl = el;
+      else if (!allEl && /^(all|recent|chats)$/i.test(t)) allEl = el;
+      if (notebooksEl && allEl) break;
     }
-    if (!scrollEl || !scrollEl.parentElement || !sidebar.contains(scrollEl.parentElement)) return;
+    const firstScrollAnchor = notebooksEl || allEl;
+    if (!firstScrollAnchor) return;
 
-    // Only consider nav buttons that actually live inside this scroll container
-    const insideScroll = navMatches.filter(el => scrollEl.contains(el));
-    if (!insideScroll.length) return;
+    // 3. Find the lowest common ancestor (splitParent) containing BOTH the nav buttons and Notebooks/All
+    const anchors = [navEls[0], navEls[navEls.length - 1], firstScrollAnchor];
+    if (allEl && allEl !== firstScrollAnchor) anchors.push(allEl);
 
-    // 3. Find the lowest common ancestor of the matched nav buttons inside scrollEl
-    let lca = insideScroll[0].parentElement;
-    while (lca && lca !== scrollEl && !insideScroll.every(el => lca.contains(el))) {
-      lca = lca.parentElement;
+    let splitParent = navEls[0].parentElement;
+    while (splitParent && splitParent !== sidebar && !anchors.every(a => splitParent.contains(a))) {
+      splitParent = splitParent.parentElement;
     }
-    if (!lca) return;
+    if (!splitParent || !anchors.every(a => splitParent.contains(a))) return;
 
-    const containsNonNavSection = (el) => {
-      if (el.querySelector('a[href*="/app/"]')) return true;
-      const htmlHint = (el.tagName + ' ' + (el.className || '')).toLowerCase();
-      if (/notebook|conversation|history|recent|chat-list/.test(htmlHint)) return true;
+    // Map each direct child of splitParent to whether it's static top nav, scrollable (Notebooks/All), or static footer
+    const directChildren = [...splitParent.children];
+    const firstScrollIdx = directChildren.findIndex(c => c.contains(firstScrollAnchor));
+    if (firstScrollIdx <= 0) return; // Nothing static before Notebooks/All inside splitParent
+
+    // Verify at least one nav button lives in the children BEFORE firstScrollIdx (so nav stays untouched in place!)
+    const navBeforeScroll = directChildren.slice(0, firstScrollIdx).some(c => navEls.some(n => c.contains(n)));
+    if (!navBeforeScroll) return;
+
+    const isFooterChild = (el) => {
       const txt = (el.textContent || '');
-      return /\bnotebooks?\b/i.test(txt) || /\bnew notebook\b/i.test(txt);
+      return /\bactivity\b/i.test(txt) && (/\bsettings\b/i.test(txt) || /\bfrom your ip\b/i.test(txt) || /\bbased on your places\b/i.test(txt));
     };
 
-    // Check if lca contains ONLY the nav buttons (no Notebooks, chats, or extra section siblings)
-    const lcaExtraChildren = [...lca.children].filter((child) => {
-      if (insideScroll.some(btn => child === btn || child.contains(btn))) return false;
-      const childText = (child.textContent || '').trim();
-      const tag = child.tagName.toLowerCase();
-      // Ignore tiny dividers/icons, treat any other section or async placeholder as non-nav
-      return childText.length > 0 || tag.includes('-') || child.children.length > 0;
-    });
+    const scrollableChildren = [];
+    for (let i = firstScrollIdx; i < directChildren.length; i++) {
+      const child = directChildren[i];
+      if (isFooterChild(child)) break;
+      scrollableChildren.push(child);
+    }
+    if (!scrollableChildren.length) return;
 
-    // Pin strictly the nav group itself (NEVER walk up into outer wrappers that may hold async Notebooks),
-    // or pin only the individual nav items if lca shares children with Notebooks/chats.
-    let toPin = [];
-    if (lca !== scrollEl && !containsNonNavSection(lca) && lcaExtraChildren.length === 0) {
-      toPin = [lca];
-    } else {
-      const seen = new Set();
-      for (const btn of insideScroll) {
-        let item = btn;
-        while (item.parentElement && item.parentElement !== lca && item.parentElement.children.length === 1) {
-          item = item.parentElement;
-        }
-        if (!seen.has(item)) {
-          seen.add(item);
-          toPin.push(item);
-        }
+    // 4. Keep static top children (New chat, Library, Images, Scheduled, Customise, More) 100% UNMOVED in place!
+    for (let i = 0; i < firstScrollIdx; i++) {
+      directChildren[i].setAttribute('data-minigem-static-item', '1');
+    }
+    for (let i = firstScrollIdx + scrollableChildren.length; i < directChildren.length; i++) {
+      directChildren[i].setAttribute('data-minigem-static-item', '1');
+    }
+
+    // Make splitParent and any scrollable ancestor inside sidebar non-scrolling flex columns
+    let host = splitParent;
+    while (host && host !== sidebar.parentElement) {
+      const oy = getComputedStyle(host).overflowY;
+      if (host === splitParent || oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+        host.setAttribute('data-minigem-static-host', '1');
       }
+      if (host === sidebar) break;
+      host = host.parentElement;
     }
-    if (!toPin.length) return;
 
-    // 4. Preserve exact horizontal alignment when moving out of scrollEl into scrollEl's parent flex column
-    const host = scrollEl.parentElement;
-    const hostRect = host.getBoundingClientRect();
-    const firstRect = toPin[0].getBoundingClientRect();
-    const targetLeftOffset = Math.max(0, Math.round(firstRect.left - hostRect.left));
-    const targetRightOffset = Math.max(0, Math.round(hostRect.right - firstRect.right));
-
-    const hostStyle = getComputedStyle(host);
-    if (!hostStyle.display.includes('flex') || hostStyle.flexDirection !== 'column') {
-      host.style.display = 'flex';
-      host.style.flexDirection = 'column';
+    // 5. Wrap Notebooks + All together into ONE single scrollable container
+    const unified = document.createElement('div');
+    unified.setAttribute('data-minigem-unified-scroll', '1');
+    splitParent.insertBefore(unified, scrollableChildren[0]);
+    for (const child of scrollableChildren) {
+      unified.appendChild(child);
     }
-    scrollEl.setAttribute('data-minigem-scroll-pane', '1');
 
-    for (const node of toPin) {
-      node.style.setProperty('--minigem-pin-ml', `${targetLeftOffset}px`);
-      node.style.setProperty('--minigem-pin-mr', `${targetRightOffset}px`);
-      node.setAttribute('data-minigem-pinned-nav', '1');
-      host.insertBefore(node, scrollEl);
+    // Flatten any nested scroll containers inside Notebooks or All so there is ONLY ONE scrollbar
+    for (const el of unified.querySelectorAll('*')) {
+      const oy = getComputedStyle(el).overflowY;
+      if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+        el.setAttribute('data-minigem-unscroll', '1');
+      }
     }
   };
 
