@@ -135,6 +135,7 @@ final class QuickOverlayController: ObservableObject {
     private var currentHeight: CGFloat = 74
     private var hasPositionedOnce = false
     private var previousApp: NSRunningApplication?
+    private var usedVoiceForDraft = false
 
     init() {
         panel = FloatingAssistantPanel(
@@ -154,7 +155,11 @@ final class QuickOverlayController: ObservableObject {
         panel.isReleasedWhenClosed = false
 
         speech.onTranscriptUpdate = { [weak self] text in
-            self?.draftText = text
+            guard let self else { return }
+            self.draftText = text
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.usedVoiceForDraft = true
+            }
         }
 
         panel.onEscape = { [weak self] in
@@ -290,7 +295,9 @@ final class QuickOverlayController: ObservableObject {
 
     func showNewChatWithScreenshot(_ image: ComposerImage) {
         speech.stop()
+        engine.stopListening()
         draftText = ""
+        usedVoiceForDraft = false
         engine.startNewChat(with: image)
         rememberPreviousApp()
         hasPositionedOnce = false
@@ -317,12 +324,23 @@ final class QuickOverlayController: ObservableObject {
 
     func startNewChat() {
         speech.stop()
+        engine.stopListening()
         draftText = ""
+        usedVoiceForDraft = false
         engine.startNewChat(with: nil)
         focusTrigger += 1
     }
 
+    func toggleVoice() {
+        if !speech.isListening {
+            engine.stopListening()
+            usedVoiceForDraft = true
+        }
+        speech.toggle(currentText: draftText)
+    }
+
     func submit() {
+        let shouldAutoSpeak = usedVoiceForDraft || speech.isListening
         if speech.isListening {
             speech.stop()
         }
@@ -331,11 +349,12 @@ final class QuickOverlayController: ObservableObject {
 
         // Clear immediately and reset field editor so macOS NSTextField never leaves the submitted text selected
         draftText = ""
+        usedVoiceForDraft = false
         if let editor = panel.firstResponder as? NSText {
             editor.string = ""
         }
         composerID = UUID()
-        engine.send(prompt: text)
+        engine.send(prompt: text, autoSpeakReply: shouldAutoSpeak)
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -346,6 +365,7 @@ final class QuickOverlayController: ObservableObject {
 
     func openCurrentThreadInMain() {
         speech.stop()
+        engine.stopListening()
         let url = engine.resolvedConversationURL
         hide(restorePreviousApp: false)
         onOpenInMainWindow?(url)
@@ -353,12 +373,14 @@ final class QuickOverlayController: ObservableObject {
 
     func requestSignIn() {
         speech.stop()
+        engine.stopListening()
         hide(restorePreviousApp: false)
         onRequestSignIn?()
     }
 
     func hide(restorePreviousApp: Bool = true) {
         speech.stop()
+        engine.stopListening()
         panel.orderOut(nil)
         if restorePreviousApp, let app = previousApp, app != NSRunningApplication.current, !app.isTerminated {
             app.activate()
@@ -437,6 +459,8 @@ private struct QuickOverlayHostView: View {
             isDarkMode: controller.isDarkMode,
             isDraggingImage: controller.isDraggingImage,
             onSubmit: { controller.submit() },
+            onToggleVoice: { controller.toggleVoice() },
+            onToggleListen: { msg in controller.engine.toggleListen(for: msg) },
             onNewChat: { controller.startNewChat() },
             onOpenInMain: { controller.openCurrentThreadInMain() },
             onToggleTheme: { controller.onToggleTheme?() },

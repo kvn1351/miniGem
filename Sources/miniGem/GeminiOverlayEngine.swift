@@ -9,6 +9,7 @@ struct OverlayMessage: Identifiable, Equatable {
     }
 
     let id: String
+    let turnIndex: Int
     let role: Role
     var text: String
     var imageData: Data?
@@ -27,6 +28,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     @Published private(set) var conversationURL: URL?
     @Published private(set) var pendingImage: ComposerImage?
     @Published private(set) var isUploadingImage = false
+    @Published private(set) var speakingMessageID: String?
+    @Published private(set) var isLoadingSpeech = false
     @Published var errorBanner: String?
 
     private let home = URL(string: "https://gemini.google.com/app")!
@@ -37,6 +40,10 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     private var hasLoadedOnce = false
     private var preUploadTask: Task<Void, Never>?
     private var sendTask: Task<Void, Never>?
+    private var listenMonitorTask: Task<Void, Never>?
+    private var autoListenTask: Task<Void, Never>?
+    private var pendingAutoListenTurnIndex: Int?
+    private var domReportsTTSPlaying = false
     private var queuedPreUploadImage: ComposerImage?
     private var pendingUserThumbnails: [Int: Data] = [:]
     private var pendingUserTexts: [Int: String] = [:]
@@ -48,7 +55,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.applicationNameForUserAgent = "Version/18.4 Safari/605.1.15"
-        config.mediaTypesRequiringUserActionForPlayback = .all
+        // Allow Gemini's official Listen TTS audio to play cleanly without requiring a direct click inside the hidden WebView
+        config.mediaTypesRequiringUserActionForPlayback = []
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 800), configuration: config)
 
         // Keep the backing WKWebView inside an invisible offscreen window so WebKit never throttles
@@ -103,8 +111,11 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func startNewChat(with image: ComposerImage? = nil) {
+        stopListening()
         preUploadTask?.cancel()
         sendTask?.cancel()
+        autoListenTask?.cancel()
+        pendingAutoListenTurnIndex = nil
         errorBanner = nil
         messages = []
         pendingUserThumbnails = [:]
@@ -144,14 +155,17 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         }
     }
 
-    func send(prompt rawText: String) {
+    func send(prompt rawText: String, autoSpeakReply: Bool = false) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let imageToSend = pendingImage
         guard !text.isEmpty || imageToSend != nil else { return }
+        stopListening()
+        autoListenTask?.cancel()
         warmUpIfNeeded()
         errorBanner = nil
 
         let userIndex = messages.filter { $0.role == .user }.count
+        pendingAutoListenTurnIndex = autoSpeakReply ? userIndex : nil
         if !text.isEmpty {
             pendingUserTexts[userIndex] = text
         }
@@ -161,6 +175,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
 
         let optimisticUser = OverlayMessage(
             id: "optimistic-u-\(userIndex)",
+            turnIndex: userIndex,
             role: .user,
             text: text,
             imageData: imageToSend?.data,
@@ -170,6 +185,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         )
         let optimisticAssistant = OverlayMessage(
             id: "optimistic-a-\(userIndex)",
+            turnIndex: userIndex,
             role: .assistant,
             text: "",
             imageData: nil,
@@ -226,10 +242,86 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
 
     func stopGenerating() {
         sendTask?.cancel()
+        autoListenTask?.cancel()
+        pendingAutoListenTurnIndex = nil
         awaitingFirstStreamResponse = false
         isGenerating = false
         Task { [weak self] in
             _ = try? await self?.callBridge("stop")
+        }
+    }
+
+    func toggleListen(for message: OverlayMessage) {
+        if speakingMessageID == message.id {
+            stopListening()
+            return
+        }
+        startListening(for: message)
+    }
+
+    func startListening(for message: OverlayMessage) {
+        stopListening()
+        speakingMessageID = message.id
+        isLoadingSpeech = true
+        let targetID = message.id
+        let turnIndex = message.turnIndex
+
+        listenMonitorTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let err = try await self.callBridge("listen", payload: ["turnIndex": turnIndex])
+                guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
+                if !err.isEmpty {
+                    self.speakingMessageID = nil
+                    self.isLoadingSpeech = false
+                    self.errorBanner = err
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
+                self.speakingMessageID = nil
+                self.isLoadingSpeech = false
+                return
+            }
+
+            // Monitor WKWebView media playback state + DOM TTS state so UI updates cleanly when audio starts & ends
+            var sawPlaying = false
+            let loadDeadline = ContinuousClock.now + .seconds(12)
+            while !Task.isCancelled, self.speakingMessageID == targetID {
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
+                let playbackState = await self.webView.requestMediaPlaybackState()
+                let playingNow = (playbackState == .playing) || self.domReportsTTSPlaying
+                if playingNow {
+                    sawPlaying = true
+                    if self.isLoadingSpeech {
+                        self.isLoadingSpeech = false
+                    }
+                } else if sawPlaying {
+                    // Playback finished naturally
+                    self.speakingMessageID = nil
+                    self.isLoadingSpeech = false
+                    return
+                } else if ContinuousClock.now >= loadDeadline {
+                    self.speakingMessageID = nil
+                    self.isLoadingSpeech = false
+                    return
+                }
+            }
+        }
+    }
+
+    func stopListening() {
+        listenMonitorTask?.cancel()
+        listenMonitorTask = nil
+        let hadPlayback = speakingMessageID != nil || isLoadingSpeech || domReportsTTSPlaying
+        speakingMessageID = nil
+        isLoadingSpeech = false
+        domReportsTTSPlaying = false
+        guard hadPlayback else { return }
+        webView.pauseAllMediaPlayback(completionHandler: nil)
+        Task { [weak self] in
+            _ = try? await self?.callBridge("stop-listen")
         }
     }
 
@@ -277,6 +369,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         let signedOut = dict["signedOut"] as? Bool ?? false
         let ready = dict["ready"] as? Bool ?? false
         let generating = dict["isGenerating"] as? Bool ?? false
+        let ttsPlaying = dict["ttsPlaying"] as? Bool ?? false
         let modelName = dict["modelName"] as? String ?? ""
         let rawTurns = dict["turns"] as? [[String: Any]] ?? []
 
@@ -284,6 +377,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         parsed.reserveCapacity(rawTurns.count)
         for t in rawTurns {
             let id = t["id"] as? String ?? UUID().uuidString
+            let turnIndex = (t["turnIndex"] as? NSNumber)?.intValue ?? 0
             let role: OverlayMessage.Role = (t["role"] as? String) == "user" ? .user : .assistant
             let text = t["text"] as? String ?? ""
             let hasAttachment = t["hasAttachment"] as? Bool ?? false
@@ -291,6 +385,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             let isThinking = t["isThinking"] as? Bool ?? false
             parsed.append(OverlayMessage(
                 id: id,
+                turnIndex: turnIndex,
                 role: role,
                 text: text,
                 imageData: nil,
@@ -306,6 +401,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             signedOut: signedOut,
             ready: ready,
             generating: generating,
+            ttsPlaying: ttsPlaying,
             modelName: modelName,
             domTurns: parsed
         )
@@ -317,11 +413,13 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         signedOut: Bool,
         ready: Bool,
         generating: Bool,
+        ttsPlaying: Bool,
         modelName: String,
         domTurns: [OverlayMessage]
     ) {
         self.signedOut = signedOut
         self.isReady = ready
+        self.domReportsTTSPlaying = ttsPlaying
         if !modelName.isEmpty { self.modelName = modelName }
         if !isNewChat, let url = URL(string: urlString), url.host == home.host {
             self.conversationURL = url
@@ -352,6 +450,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 if enriched.last?.role == .user {
                     enriched.append(OverlayMessage(
                         id: "pending-thinking-\(enriched.count)",
+                        turnIndex: enriched.last?.turnIndex ?? 0,
                         role: .assistant,
                         text: "",
                         imageData: nil,
@@ -373,6 +472,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             if generating && enriched.last?.role == .user {
                 enriched.append(OverlayMessage(
                     id: "pending-thinking-\(enriched.count)",
+                    turnIndex: enriched.last?.turnIndex ?? 0,
                     role: .assistant,
                     text: "",
                     imageData: nil,
@@ -384,6 +484,20 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             messages = enriched
         }
         isGenerating = generating
+
+        // Auto-read reply via Gemini's official Listen feature once a voice-entered turn finishes generating
+        if let expectedTurn = pendingAutoListenTurnIndex,
+           !generating,
+           let reply = messages.last(where: { $0.role == .assistant && $0.turnIndex == expectedTurn && !$0.isStreaming && !$0.isThinking && !$0.text.isEmpty }) {
+            pendingAutoListenTurnIndex = nil
+            autoListenTask?.cancel()
+            autoListenTask = Task { [weak self] in
+                // Brief settle so Gemini finishes mounting the reply's 3-dot action footer
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                self?.startListening(for: reply)
+            }
+        }
     }
 
     // MARK: - WKNavigationDelegate

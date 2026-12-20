@@ -280,6 +280,7 @@
         if (userText || hasAttachment) {
           turns.push({
             id: `u-${index}`,
+            turnIndex: index,
             role: 'user',
             text: userText,
             hasAttachment,
@@ -305,6 +306,7 @@
         if (md || streamingThis || pendingDots) {
           turns.push({
             id: `a-${index}`,
+            turnIndex: index,
             role: 'assistant',
             text: md,
             hasAttachment: false,
@@ -316,6 +318,121 @@
     });
 
     return { turns, generating };
+  };
+
+  const findActiveTtsStopButton = () => {
+    const candidates = [
+      ...document.querySelectorAll(
+        'tts-control button, model-response button[aria-label], .response-container-footer button[aria-label], button[data-test-id*="tts" i], button[data-test-id*="audio" i]'
+      ),
+    ];
+    return candidates.find((btn) => {
+      if (!btn.getClientRects().length || btn.disabled) return false;
+      const label = (btn.getAttribute('aria-label') || btn.textContent || '').trim();
+      return /^(pause|stop|stop listening|pause audio|pause reading|mute)$/i.test(label)
+        || /\b(pause|stop)\b.*\b(listen|audio|speech|reading|tts)\b/i.test(label);
+    }) || null;
+  };
+
+  const isTtsCurrentlyPlaying = () => {
+    const audios = [...document.querySelectorAll('audio')];
+    if (audios.some(a => !a.paused && !a.ended && a.readyState >= 2)) return true;
+    return Boolean(findActiveTtsStopButton());
+  };
+
+  const stopOfficialListen = () => {
+    const stopBtn = findActiveTtsStopButton();
+    if (stopBtn) stopBtn.click();
+    document.querySelectorAll('audio').forEach((a) => {
+      try {
+        a.pause();
+        a.currentTime = 0;
+      } catch (_) {}
+    });
+  };
+
+  const startOfficialListen = async (turnIndex) => {
+    stopOfficialListen();
+    await sleep(60);
+
+    const getContainer = () => {
+      const containers = [...document.querySelectorAll('.conversation-container')];
+      if (!containers.length) return null;
+      if (typeof turnIndex === 'number' && turnIndex >= 0 && turnIndex < containers.length) {
+        return containers[turnIndex];
+      }
+      return containers[containers.length - 1];
+    };
+
+    const container = await wait(getContainer, 5000);
+    if (!container) return 'Reply not found.';
+    const modelEl = container.querySelector('model-response') || container;
+
+    // 1. If Gemini already renders a direct Listen button on this reply, click it
+    const directListen = [...modelEl.querySelectorAll('tts-control button, button[aria-label]')].find((btn) => {
+      if (!btn.getClientRects().length || btn.disabled) return false;
+      const label = (btn.getAttribute('aria-label') || '').trim();
+      return /^listen$/i.test(label) || /^read aloud$/i.test(label);
+    });
+    if (directListen) {
+      directListen.scrollIntoView({ block: 'center' });
+      directListen.click();
+      return '';
+    }
+
+    // 2. Otherwise open the 3-dot More menu on this specific reply and click official "Listen"
+    const findMoreButton = () => {
+      const footer = modelEl.querySelector('message-actions, .response-container-footer, .buttons-container-v2') || modelEl;
+      const explicit = footer.querySelector(
+        'button[data-test-id="more-menu-button"], button[aria-label*="More" i], button[aria-label*="Show more" i], button[mattooltip*="More" i]'
+      );
+      if (explicit && explicit.getClientRects().length && !explicit.disabled) return explicit;
+
+      const buttons = [...footer.querySelectorAll('button')].filter(b => b.getClientRects().length && !b.disabled);
+      const byIcon = buttons.find((b) => {
+        const iconText = (b.querySelector('mat-icon')?.textContent || '').trim().toLowerCase();
+        const fontIcon = (b.querySelector('mat-icon')?.getAttribute('fonticon') || '').toLowerCase();
+        return iconText === 'more_vert' || iconText === 'more_horiz' || fontIcon === 'more_vert' || fontIcon === 'more_horiz';
+      });
+      if (byIcon) return byIcon;
+      // Fallback: last visible icon button in the reply's action bar
+      return buttons.length ? buttons[buttons.length - 1] : null;
+    };
+
+    const moreBtn = await wait(findMoreButton, 4000);
+    if (!moreBtn) return 'Listen menu unavailable for this reply.';
+
+    moreBtn.scrollIntoView({ block: 'center' });
+    moreBtn.click();
+
+    const findListenMenuItem = () => {
+      const roots = document.querySelectorAll('.cdk-overlay-pane, [role="menu"], gem-menu, .mat-mdc-menu-panel');
+      for (const root of roots) {
+        const items = root.querySelectorAll('[role="menuitem"], gem-menu-item, button, a, .mat-mdc-menu-item');
+        for (const item of items) {
+          if (!item.getClientRects().length) continue;
+          if (item.disabled || item.getAttribute('aria-disabled') === 'true') continue;
+          const clone = item.cloneNode(true);
+          clone.querySelectorAll('mat-icon, svg, .cdk-visually-hidden').forEach(n => n.remove());
+          const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+          const aria = (item.getAttribute('aria-label') || '').trim();
+          if (/^listen$/i.test(text) || /^listen$/i.test(aria) || /^read aloud$/i.test(text)) {
+            return item;
+          }
+        }
+      }
+      return null;
+    };
+
+    const listenItem = await wait(findListenMenuItem, 3000);
+    if (!listenItem) {
+      // Dismiss menu cleanly if Listen wasn't present
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      return 'Listen option is unavailable for this reply.';
+    }
+
+    listenItem.click();
+    return '';
   };
 
   let lastPayloadKey = '';
@@ -333,6 +450,7 @@
         signedOut: Boolean(signInControl()),
         ready: Boolean(editor()),
         isGenerating: generating,
+        ttsPlaying: isTtsCurrentlyPlaying(),
         modelName: currentModelName(),
         attachmentCount: previewNodes.length,
         attachmentLoading,
@@ -488,6 +606,16 @@
     if (action === 'stop') {
       const btn = stopButton();
       if (btn) btn.click();
+      pushState(true);
+      return '';
+    }
+    if (action === 'listen') {
+      const err = await startOfficialListen(payload?.turnIndex);
+      setTimeout(() => pushState(true), 200);
+      return err;
+    }
+    if (action === 'stop-listen') {
+      stopOfficialListen();
       pushState(true);
       return '';
     }

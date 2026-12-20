@@ -25,6 +25,8 @@ struct QuickOverlayView: View {
     let isDarkMode: Bool
     let isDraggingImage: Bool
     let onSubmit: () -> Void
+    let onToggleVoice: () -> Void
+    let onToggleListen: (OverlayMessage) -> Void
     let onNewChat: () -> Void
     let onOpenInMain: () -> Void
     let onToggleTheme: () -> Void
@@ -294,7 +296,28 @@ struct QuickOverlayView: View {
                     MarkdownThreadView(markdown: msg.text)
 
                     if !msg.isStreaming && !msg.text.isEmpty {
-                        HStack(spacing: 10) {
+                        let isSpeakingThis = engine.speakingMessageID == msg.id
+                        let isLoadingThis = isSpeakingThis && engine.isLoadingSpeech
+                        HStack(spacing: 12) {
+                            Button {
+                                onToggleListen(msg)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if isLoadingThis {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.75)
+                                    } else {
+                                        Image(systemName: isSpeakingThis ? "stop.fill" : "speaker.wave.2")
+                                    }
+                                    Text(isLoadingThis ? "Loading…" : (isSpeakingThis ? "Stop" : "Listen"))
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isSpeakingThis ? Self.geminiAccent : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(isSpeakingThis ? "Stop playback" : "Listen to reply")
+
                             Button {
                                 copyStore.copy(msg.text, id: msg.id)
                             } label: {
@@ -472,7 +495,7 @@ struct QuickOverlayView: View {
 
             // Mic Button (optional voice input with Siri glow)
             Button {
-                speech.toggle(currentText: draftText)
+                onToggleVoice()
                 isInputFocused = true
             } label: {
                 ZStack {
