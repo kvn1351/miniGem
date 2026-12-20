@@ -519,27 +519,33 @@
     }
     if (!lca) return;
 
-    const containsChatsOrNotebooks = (el) => {
+    const containsNonNavSection = (el) => {
       if (el.querySelector('a[href*="/app/"]')) return true;
+      const htmlHint = (el.tagName + ' ' + (el.className || '')).toLowerCase();
+      if (/notebook|conversation|history|recent|chat-list/.test(htmlHint)) return true;
       const txt = (el.textContent || '');
-      return /\bnotebooks\b/i.test(txt) || /\bnew notebook\b/i.test(txt);
+      return /\bnotebooks?\b/i.test(txt) || /\bnew notebook\b/i.test(txt);
     };
 
-    // Either pin the whole self-contained nav group (if it doesn't also wrap Notebooks/chats),
-    // or pin each nav button's direct wrapper element inside the shared container.
+    // Check if lca contains ONLY the nav buttons (no Notebooks, chats, or extra section siblings)
+    const lcaExtraChildren = [...lca.children].filter((child) => {
+      if (insideScroll.some(btn => child === btn || child.contains(btn))) return false;
+      const childText = (child.textContent || '').trim();
+      const tag = child.tagName.toLowerCase();
+      // Ignore tiny dividers/icons, treat any other section or async placeholder as non-nav
+      return childText.length > 0 || tag.includes('-') || child.children.length > 0;
+    });
+
+    // Pin strictly the nav group itself (NEVER walk up into outer wrappers that may hold async Notebooks),
+    // or pin only the individual nav items if lca shares children with Notebooks/chats.
     let toPin = [];
-    if (lca !== scrollEl && !containsChatsOrNotebooks(lca)) {
-      // Walk up through single-purpose wrappers that still don't contain Notebooks/chats
-      let group = lca;
-      while (group.parentElement && group.parentElement !== scrollEl && !containsChatsOrNotebooks(group.parentElement)) {
-        group = group.parentElement;
-      }
-      toPin = [group];
+    if (lca !== scrollEl && !containsNonNavSection(lca) && lcaExtraChildren.length === 0) {
+      toPin = [lca];
     } else {
       const seen = new Set();
       for (const btn of insideScroll) {
         let item = btn;
-        while (item.parentElement && item.parentElement !== lca && !containsChatsOrNotebooks(item.parentElement)) {
+        while (item.parentElement && item.parentElement !== lca && item.parentElement.children.length === 1) {
           item = item.parentElement;
         }
         if (!seen.has(item)) {
