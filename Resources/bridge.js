@@ -68,6 +68,18 @@
       transform: translateY(38px) !important;
     }
 
+    /* Keep pinned primary nav buttons (Library, Images, Scheduled, Customise, More) static like New chat */
+    [data-minigem-pinned-nav="1"] {
+      flex: 0 0 auto !important;
+      margin-left: var(--minigem-pin-ml, 0px) !important;
+      margin-right: var(--minigem-pin-mr, 0px) !important;
+    }
+    [data-minigem-scroll-pane="1"] {
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      overflow-y: auto !important;
+    }
+
     /* Resizable sidebar width override (applied only when expanded) */
     [data-minigem-sidebar="1"][data-minigem-custom-width="1"] {
       width: var(--minigem-sidebar-width) !important;
@@ -457,6 +469,92 @@
     return best;
   };
 
+  const pinSidebarNavButtons = (sidebar) => {
+    if (!sidebar) return;
+    if (sidebar.querySelector('[data-minigem-pinned-nav="1"]')) return;
+
+    // Locate the scrollable middle region inside the sidebar
+    const scrollCandidates = [...sidebar.querySelectorAll('*')].filter((el) => {
+      const cs = getComputedStyle(el);
+      const oy = cs.overflowY;
+      if (oy !== 'auto' && oy !== 'scroll' && oy !== 'overlay') return false;
+      const r = el.getBoundingClientRect();
+      return r.height >= 120 && r.width >= 140;
+    });
+    if (!scrollCandidates.length) return;
+
+    // Prefer the primary scrollable container that holds Library/Images/Scheduled/Customise/More or Notebooks/All
+    const navKeyword = /\b(library|images|scheduled|customise|customize|more|gems|explore gems|my stuff)\b/i;
+    const scrollKeyword = /\b(notebooks|new notebook|recent|chats|all)\b/i;
+    const scrollEl = scrollCandidates.find(el => navKeyword.test(el.textContent || ''))
+      || scrollCandidates[0];
+    if (!scrollEl || !scrollEl.parentElement || !sidebar.contains(scrollEl.parentElement)) return;
+
+    // Descend through any single-child wrapper inside scrollEl to find the section list
+    let listParent = scrollEl;
+    while (listParent.children.length === 1 && listParent.firstElementChild) {
+      const only = listParent.firstElementChild;
+      if (only.children.length === 0) break;
+      listParent = only;
+    }
+
+    const toPin = [];
+    for (const child of [...listParent.children]) {
+      const text = (child.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      // Stop as soon as we reach Notebooks, All/Recent chat list, or an actual conversation link
+      const hasChatLink = Boolean(child.querySelector('a[href*="/app/"]'));
+      const hasScrollSection = scrollKeyword.test(text) && !navKeyword.test(text);
+      if (hasChatLink || hasScrollSection) break;
+
+      // If a single container wraps BOTH nav items and Notebooks/All, inspect one level deeper instead
+      if (navKeyword.test(text) && scrollKeyword.test(text)) {
+        for (const sub of [...child.children]) {
+          const subText = (sub.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!subText) continue;
+          if (sub.querySelector('a[href*="/app/"]') || (scrollKeyword.test(subText) && !navKeyword.test(subText))) break;
+          if (navKeyword.test(subText)) toPin.push(sub);
+        }
+        break;
+      }
+
+      if (navKeyword.test(text)) {
+        toPin.push(child);
+      } else if (toPin.length > 0) {
+        break;
+      }
+    }
+
+    if (!toPin.length) return;
+
+    // Preserve horizontal alignment if scrollEl (or its inner wrapper) supplied horizontal padding
+    const parentRect = scrollEl.parentElement.getBoundingClientRect();
+    const firstRect = toPin[0].getBoundingClientRect();
+    const ml = Math.max(0, Math.round(firstRect.left - parentRect.left));
+    const mr = Math.max(0, Math.round(parentRect.right - firstRect.right));
+
+    // Ensure scrollEl's parent is a flex column so pinned nav stays static above the scrollable chat list
+    const host = scrollEl.parentElement;
+    const hostStyle = getComputedStyle(host);
+    if (!hostStyle.display.includes('flex') || hostStyle.flexDirection !== 'column') {
+      host.style.display = 'flex';
+      host.style.flexDirection = 'column';
+    }
+    scrollEl.setAttribute('data-minigem-scroll-pane', '1');
+
+    for (const node of toPin) {
+      const nodeStyle = getComputedStyle(node);
+      const existingML = parseFloat(nodeStyle.marginLeft || '0');
+      const existingMR = parseFloat(nodeStyle.marginRight || '0');
+      const extraML = Math.max(0, ml - Math.round(existingML));
+      const extraMR = Math.max(0, mr - Math.round(existingMR));
+      node.style.setProperty('--minigem-pin-ml', `${existingML + extraML}px`);
+      node.style.setProperty('--minigem-pin-mr', `${existingMR + extraMR}px`);
+      node.setAttribute('data-minigem-pinned-nav', '1');
+      host.insertBefore(node, scrollEl);
+    }
+  };
+
   const applyGlassSidebar = () => {
     if (isResizingSidebar) return;
     try {
@@ -539,6 +637,11 @@
         if (logo) {
           activeLogo = logo;
           logo.setAttribute('data-minigem-logo', '1');
+        }
+
+        // Pin primary sidebar navigation buttons (Library, Images, Scheduled, Customise, More) above the scrollable area
+        if (sidebarWidth >= 140) {
+          pinSidebarNavButtons(sidebar);
         }
       } else {
         if (activeLogo) {
