@@ -63,6 +63,20 @@
       border-right-color: transparent !important;
     }
 
+    /* Native macOS sidebar feel: prevent accidental text selection/dragging in sidebar (preserve inline rename inputs) */
+    [data-minigem-sidebar="1"],
+    [data-minigem-sidebar="1"] * {
+      user-select: none !important;
+      -webkit-user-select: none !important;
+      -webkit-user-drag: none !important;
+    }
+    [data-minigem-sidebar="1"] input,
+    [data-minigem-sidebar="1"] textarea,
+    [data-minigem-sidebar="1"] [contenteditable="true"] {
+      user-select: text !important;
+      -webkit-user-select: text !important;
+    }
+
     /* Keep Gemini's fixed top-left brand logo aligned on the same row as the shifted search & sidebar toggle buttons */
     [data-minigem-logo="1"] {
       transform: translateY(38px) !important;
