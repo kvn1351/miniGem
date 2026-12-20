@@ -320,6 +320,7 @@
   let activePaneOffset = null;
   let lastReportedDark = null;
   let isResizingSidebar = false;
+  let sidebarToggleUntil = 0;
   let savedSidebarWidth = null;
   try {
     const rawW = Number(localStorage.getItem('minigem:sidebarWidth'));
@@ -751,6 +752,29 @@
     }
   };
 
+  const isSidebarCollapsed = (sidebar) => {
+    if (!sidebar) return true;
+    // Check collapsed class/attribute hints on sidebar or ancestors
+    let el = sidebar;
+    for (let i = 0; i < 4 && el && el !== document.body; i++) {
+      const cls = typeof el.className === 'string' ? el.className : '';
+      if (/\b(collapsed|sidenav-collapsed|side-nav-collapsed|is-collapsed|rail|mini-rail|closed)\b/i.test(cls)) {
+        return true;
+      }
+      if (el.getAttribute('aria-expanded') === 'false') return true;
+      el = el.parentElement;
+    }
+    // Check if the "New chat" / "Library" text label is absent or hidden (icon-only rail state)
+    const hasVisibleNavText = [...sidebar.querySelectorAll('a, button, span, div')].some((node) => {
+      if (node.children.length > 1) return false;
+      const t = (node.textContent || '').trim();
+      if (!/^(new chat|library|images|scheduled|notebooks)$/i.test(t)) return false;
+      const r = node.getBoundingClientRect();
+      return r.width > 16 && r.height > 8 && getComputedStyle(node).opacity !== '0';
+    });
+    return !hasVisibleNavText;
+  };
+
   const applyGlassSidebar = () => {
     if (isResizingSidebar) return;
     try {
@@ -775,14 +799,19 @@
       let glassReady = false;
       if (sidebar) {
         sidebar.setAttribute('data-minigem-sidebar', '1');
-        let rect = sidebar.getBoundingClientRect();
-        // Apply persisted custom width only when the sidebar is expanded (not collapsed icon rail)
-        if (savedSidebarWidth && rect.width >= 140) {
-          applyCustomSidebarWidth(sidebar, savedSidebarWidth);
-          rect = sidebar.getBoundingClientRect();
-        } else if (rect.width < 140) {
+        const collapsed = isSidebarCollapsed(sidebar);
+        const transitioning = Date.now() < sidebarToggleUntil;
+
+        if (collapsed) {
           clearCustomSidebarWidth();
+        } else if (!transitioning && savedSidebarWidth) {
+          const naturalRect = sidebar.getBoundingClientRect();
+          if (naturalRect.width >= 160) {
+            applyCustomSidebarWidth(sidebar, savedSidebarWidth);
+          }
         }
+
+        const rect = sidebar.getBoundingClientRect();
         sidebarWidth = Math.round(Math.max(0, rect.right));
 
         // Identify the right-hand main chat pane so it paints its own opaque surface in CSS
@@ -853,7 +882,7 @@
       syncThemeSurfaceCSS(false);
       document.documentElement.classList.toggle('minigem-glass-active', glassReady);
       document.documentElement.classList.toggle('minigem-sidebar-hidden', sidebarWidth < 20);
-      updateResizerPosition(sidebarWidth);
+      updateResizerPosition(sidebar && !isSidebarCollapsed(sidebar) ? sidebarWidth : 0);
     } catch (_) {}
   };
 
@@ -994,21 +1023,26 @@
       lastReportedDark = null;
       scheduleLayout();
     });
-    // Catch sidebar toggle clicks cleanly: release custom width briefly so Gemini's collapse/expand transition works naturally
+    // Catch sidebar toggle clicks cleanly: release custom width during Gemini's collapse/expand transition
     document.addEventListener('click', (event) => {
-      const btn = event.target?.closest?.('button');
+      const btn = event.target?.closest?.('button, [role="button"]');
       if (btn) {
         const label = (btn.getAttribute('aria-label') || btn.getAttribute('mattooltip') || '').toLowerCase();
         const r = btn.getBoundingClientRect();
         const isSidebarToggle = /collapse|expand|menu|sidebar|navigation|drawer/.test(label)
-          || (activeSidebar && activeSidebar.contains(btn) && r.top < 110 && r.left > 120);
+          || (activeSidebar && activeSidebar.contains(btn) && r.top < 120)
+          || (activeLogo && (activeLogo === btn || activeLogo.contains(btn)));
         if (isSidebarToggle) {
+          sidebarToggleUntil = Date.now() + 420;
           clearCustomSidebarWidth();
           setTimeout(() => {
             applyGlassSidebar();
             attachSidebarObservers();
-          }, 80);
-          setTimeout(applyGlassSidebar, 360);
+          }, 120);
+          setTimeout(() => {
+            applyGlassSidebar();
+            applyGlassPopovers();
+          }, 460);
           return;
         }
       }
