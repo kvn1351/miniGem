@@ -88,12 +88,23 @@
       });
   };
 
+  const desiredOverlayPrefs = () => {
+    const useCustom = Boolean(readRefinedPref('overlayCustomDefaults', false));
+    const mainModel = String(readRefinedPref('model', '') || '').trim();
+    const mainThinking = String(readRefinedPref('thinking', '') || '').trim();
+    const customModel = useCustom ? String(readRefinedPref('overlayModel', '') || '').trim() : '';
+    const customThinking = useCustom ? String(readRefinedPref('overlayThinking', '') || '').trim() : '';
+    return {
+      model: isNewChat() ? (customModel || mainModel) : '',
+      thinking: customThinking || mainThinking,
+    };
+  };
+
   const applySavedModelDefaults = async (force = false) => {
     const route = isNewChat() ? '__new_chat__' : location.pathname;
     if (!force && defaultsAppliedForRoute === route) return;
 
-    const desiredModel = isNewChat() ? String(readRefinedPref('model', '') || '').trim() : '';
-    const desiredThinking = String(readRefinedPref('thinking', '') || '').trim();
+    const { model: desiredModel, thinking: desiredThinking } = desiredOverlayPrefs();
     if (!desiredModel && !desiredThinking) {
       defaultsAppliedForRoute = route;
       if (force) {
@@ -345,10 +356,8 @@
       return `${base} (${inline})`;
     }
     if (cachedThinkingKey !== key && !probingThinking && !busyWithAction && !attaching && !stopButton()) {
-      const hasSavedDefaults = Boolean(
-        (isNewChat() && String(readRefinedPref('model', '') || '').trim())
-        || String(readRefinedPref('thinking', '') || '').trim()
-      );
+      const desired = desiredOverlayPrefs();
+      const hasSavedDefaults = Boolean(desired.model || desired.thinking);
       const route = isNewChat() ? '__new_chat__' : location.pathname;
       if (hasSavedDefaults && defaultsAppliedForRoute !== route) {
         setTimeout(() => void queueSavedModelDefaults(false), 120);

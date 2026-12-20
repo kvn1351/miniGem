@@ -119,6 +119,39 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section {
+                Toggle("Use custom defaults for Quick Overlay", isOn: $store.overlayCustomDefaults)
+
+                if store.overlayCustomDefaults {
+                    Picker("Overlay model", selection: $store.overlayModel) {
+                        Text("Same as main window").tag("")
+                        ForEach(optionsWithSaved(store.availableModels, current: store.overlayModel)) { option in
+                            Text(option.label)
+                                .foregroundStyle(option.disabled ? .secondary : .primary)
+                                .tag(option.id)
+                        }
+                    }
+
+                    Picker("Overlay thinking level", selection: $store.overlayThinking) {
+                        Text("Same as main window").tag("")
+                        ForEach(optionsWithSaved(store.availableThinkingLevels, current: store.overlayThinking)) { option in
+                            Text(option.label)
+                                .foregroundStyle(option.disabled ? .secondary : .primary)
+                                .tag(option.id)
+                        }
+                    }
+                    .disabled(store.availableThinkingLevels.isEmpty && store.overlayThinking.isEmpty)
+                }
+            } header: {
+                Text("Quick Overlay")
+            } footer: {
+                Text(store.overlayCustomDefaults
+                    ? "Quick Overlay chats will use these overrides instead of your main window defaults."
+                    : "Quick Overlay uses the same model and thinking level as the main window.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }
@@ -264,17 +297,17 @@ struct SettingsView: View {
     }
 
     private var modelOptionsWithCurrent: [SettingsOption] {
-        var list = store.availableModels
-        if !store.defaultModel.isEmpty && !list.contains(where: { $0.id == store.defaultModel }) {
-            list.append(SettingsOption(id: store.defaultModel, label: "\(store.defaultModel) (saved)", disabled: false))
-        }
-        return list
+        optionsWithSaved(store.availableModels, current: store.defaultModel)
     }
 
     private var thinkingOptionsWithCurrent: [SettingsOption] {
-        var list = store.availableThinkingLevels
-        if !store.defaultThinking.isEmpty && !list.contains(where: { $0.id == store.defaultThinking }) {
-            list.append(SettingsOption(id: store.defaultThinking, label: "\(store.defaultThinking) (saved)", disabled: false))
+        optionsWithSaved(store.availableThinkingLevels, current: store.defaultThinking)
+    }
+
+    private func optionsWithSaved(_ base: [SettingsOption], current: String) -> [SettingsOption] {
+        var list = base
+        if !current.isEmpty && !list.contains(where: { $0.id == current }) {
+            list.append(SettingsOption(id: current, label: "\(current) (saved)", disabled: false))
         }
         return list
     }

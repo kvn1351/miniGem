@@ -68,6 +68,15 @@ final class SettingsStore: ObservableObject {
     @Published var defaultThinking: String = "" {
         didSet { pushIfChanged("thinking", old: oldValue, new: defaultThinking) }
     }
+    @Published var overlayCustomDefaults: Bool = false {
+        didSet { pushIfChanged("overlayCustomDefaults", old: oldValue, new: overlayCustomDefaults) }
+    }
+    @Published var overlayModel: String = "" {
+        didSet { pushIfChanged("overlayModel", old: oldValue, new: overlayModel) }
+    }
+    @Published var overlayThinking: String = "" {
+        didSet { pushIfChanged("overlayThinking", old: oldValue, new: overlayThinking) }
+    }
     @Published var showHigherLimits: Bool = true {
         didSet { pushIfChanged("showHigherLimits", old: oldValue, new: showHigherLimits) }
     }
@@ -244,6 +253,9 @@ final class SettingsStore: ObservableObject {
         if let prefs = payload["prefs"] as? [String: Any] {
             if let v = prefs["model"] as? String { defaultModel = v }
             if let v = prefs["thinking"] as? String { defaultThinking = v }
+            if let v = prefs["overlayCustomDefaults"] as? Bool { overlayCustomDefaults = v }
+            if let v = prefs["overlayModel"] as? String { overlayModel = v }
+            if let v = prefs["overlayThinking"] as? String { overlayThinking = v }
             if let v = prefs["codeTheme"] as? String { codeTheme = v }
             if let v = prefs["tableStyle"] as? String { tableStyle = v }
             if let v = prefs["chatFont"] as? String { chatFont = v }

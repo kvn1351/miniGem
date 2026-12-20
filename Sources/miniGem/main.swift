@@ -364,7 +364,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             in: nil,
             contentWorld: world
         )
-        if patch["model"] != nil || patch["thinking"] != nil {
+        if patch["model"] != nil || patch["thinking"] != nil
+            || patch["overlayCustomDefaults"] != nil || patch["overlayModel"] != nil || patch["overlayThinking"] != nil {
             overlay.engine.applyModelDefaults()
         }
     }

@@ -1487,6 +1487,9 @@ function pick(o) {
   const readCurrentPrefs = () => ({
     model: model(),
     thinking: thinking(),
+    overlayCustomDefaults: Boolean(GM_getValue('overlayCustomDefaults', false)),
+    overlayModel: String(GM_getValue('overlayModel', '') || '').trim(),
+    overlayThinking: String(GM_getValue('overlayThinking', '') || '').trim(),
     codeTheme: codeTheme(),
     tableStyle: tableStyle(),
     chatFont: GM_getValue('chatFont', ''),
