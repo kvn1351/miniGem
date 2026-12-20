@@ -174,14 +174,14 @@
       grid-template-columns: var(--minigem-sidebar-width) minmax(0, 1fr) !important;
     }
 
-    /* Native-feeling invisible drag grip along the sidebar right edge */
+    /* Native-feeling invisible drag grip along the sidebar right edge (stays below menus/popovers) */
     #minigem-sidebar-resizer {
       position: fixed;
       top: 0;
       bottom: 0;
       width: 9px;
       margin-left: -4px;
-      z-index: 2147483000;
+      z-index: 100;
       cursor: col-resize;
       background: transparent;
       display: none;
@@ -900,6 +900,14 @@
   };
 
   const applyGlassPopovers = () => {
+    const hasOpenOverlay = Boolean(
+      document.querySelector('.cdk-overlay-pane:not(.mat-mdc-tooltip-panel) > *, dialog[open]')
+      || (() => { try { return document.querySelector('[popover]:popover-open'); } catch (_) { return null; } })()
+    );
+    if (resizerEl) {
+      resizerEl.style.pointerEvents = hasOpenOverlay ? 'none' : 'auto';
+    }
+
     if (!glassMenusAllowed()) {
       document.querySelectorAll('[data-minigem-glass-popover="1"]').forEach(el => el.removeAttribute('data-minigem-glass-popover'));
       document.querySelectorAll('[data-minigem-popover-inner="1"]').forEach(el => el.removeAttribute('data-minigem-popover-inner'));
