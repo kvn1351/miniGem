@@ -55,6 +55,15 @@ final class FloatingAssistantPanel: NSPanel {
     var onOpenInMainShortcut: (() -> Void)?
     var onToggleThemeShortcut: (() -> Void)?
 
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint = .zero
+    private var isDraggingWindow = false
+    private var isSnappedToCenter = false
+
+    private let centerSnapEnterDistance: CGFloat = 14
+    private let centerSnapExitDistance: CGFloat = 22
+    private let dragActivationThreshold: CGFloat = 3.5
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
@@ -62,12 +71,87 @@ final class FloatingAssistantPanel: NSPanel {
         onEscape?()
     }
 
+    private func horizontalCenterOriginX(for proposedOrigin: NSPoint) -> CGFloat? {
+        let probe = NSPoint(x: proposedOrigin.x + frame.width / 2, y: proposedOrigin.y + frame.height / 2)
+        guard let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(probe) }) ?? screen ?? NSScreen.main else {
+            return nil
+        }
+        return round(targetScreen.visibleFrame.midX - frame.width / 2)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, event.keyCode == 53 {
             onEscape?()
             return
         }
-        super.sendEvent(event)
+
+        switch event.type {
+        case .leftMouseDown:
+            let hitView = contentView?.hitTest(event.locationInWindow)
+            let isTextOrScroll = (hitView is NSText) || (hitView is NSControl) || (hitView?.enclosingScrollView != nil)
+            if !isTextOrScroll {
+                dragStartMouse = NSEvent.mouseLocation
+                dragStartOrigin = frame.origin
+                isDraggingWindow = false
+                if let centerX = horizontalCenterOriginX(for: frame.origin) {
+                    isSnappedToCenter = abs(frame.origin.x - centerX) <= 1.5
+                } else {
+                    isSnappedToCenter = false
+                }
+            } else {
+                dragStartMouse = nil
+                isDraggingWindow = false
+                isSnappedToCenter = false
+            }
+            super.sendEvent(event)
+            return
+
+        case .leftMouseDragged:
+            if let startMouse = dragStartMouse {
+                let currentMouse = NSEvent.mouseLocation
+                let dx = currentMouse.x - startMouse.x
+                let dy = currentMouse.y - startMouse.y
+                if !isDraggingWindow && hypot(dx, dy) >= dragActivationThreshold {
+                    isDraggingWindow = true
+                }
+                if isDraggingWindow {
+                    let rawOrigin = NSPoint(x: dragStartOrigin.x + dx, y: dragStartOrigin.y + dy)
+                    var targetX = round(rawOrigin.x)
+                    if let centerX = horizontalCenterOriginX(for: rawOrigin) {
+                        let dist = abs(rawOrigin.x - centerX)
+                        if isSnappedToCenter {
+                            if dist > centerSnapExitDistance {
+                                isSnappedToCenter = false
+                            } else {
+                                targetX = centerX
+                            }
+                        } else if dist <= centerSnapEnterDistance {
+                            isSnappedToCenter = true
+                            targetX = centerX
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                        }
+                    }
+                    setFrameOrigin(NSPoint(x: targetX, y: round(rawOrigin.y)))
+                    return
+                }
+            }
+            super.sendEvent(event)
+            return
+
+        case .leftMouseUp:
+            let wasDragging = isDraggingWindow
+            dragStartMouse = nil
+            isDraggingWindow = false
+            isSnappedToCenter = false
+            if wasDragging {
+                return
+            }
+            super.sendEvent(event)
+            return
+
+        default:
+            super.sendEvent(event)
+        }
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -151,7 +235,7 @@ final class QuickOverlayController: ObservableObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
 
