@@ -23,9 +23,9 @@ final class QuickOverlayController: ObservableObject {
     var onDidActivateOverlayOnly: (() -> Void)?
 
     private let panel: FloatingAssistantPanel
-    private var glassBackground: NSView?
-    private let panelWidth: CGFloat = 580
-    private var currentHeight: CGFloat = 74
+    private let panelWidth: CGFloat = 620
+    private let panelCornerRadius: CGFloat = 26
+    private var currentHeight: CGFloat = 64
     private var hasPositionedOnce = false
     private var isImagePickerOpen = false
     private var previousApp: NSRunningApplication?
@@ -33,7 +33,7 @@ final class QuickOverlayController: ObservableObject {
 
     init() {
         panel = FloatingAssistantPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 74),
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 64),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -112,34 +112,38 @@ final class QuickOverlayController: ObservableObject {
             self?.attachImage(image)
         }
 
-        // Single outer Liquid Glass / vibrancy mask handles the 26pt continuous corner clip cleanly
-        if #available(macOS 26.0, *) {
-            panel.hasShadow = false
-            let glass = NSGlassEffectView(frame: initialBounds)
-            glass.style = .regular
-            glass.cornerRadius = 26
-            glass.tintColor = NSColor(white: 0.14, alpha: 0.34)
-            glass.wantsLayer = true
-            glass.layer?.backgroundColor = NSColor.clear.cgColor
-            glass.layer?.cornerRadius = 26
-            glass.layer?.cornerCurve = .continuous
-            glass.layer?.masksToBounds = true
-            glass.contentView = dropContainer
-            panel.contentView = glass
-            glassBackground = glass
-        } else {
-            panel.hasShadow = true
-            let vfx = NSVisualEffectView(frame: initialBounds)
-            vfx.material = .hudWindow
-            vfx.blendingMode = .behindWindow
-            vfx.state = .active
-            vfx.wantsLayer = true
-            vfx.layer?.cornerRadius = 26
-            vfx.layer?.cornerCurve = .continuous
-            vfx.layer?.masksToBounds = true
-            vfx.addSubview(dropContainer)
-            panel.contentView = vfx
+        // Native macOS Spotlight HUD frosted backdrop with continuous squircle maskImage
+        // so both the behind-window Gaussian blur and the window drop shadow hug the exact 26pt corners.
+        panel.hasShadow = true
+        let vfx = NSVisualEffectView(frame: initialBounds)
+        vfx.material = .hudWindow
+        vfx.blendingMode = .behindWindow
+        vfx.state = .active
+        vfx.maskImage = Self.makeContinuousRoundedMaskImage(cornerRadius: panelCornerRadius)
+        vfx.wantsLayer = true
+        vfx.layer?.backgroundColor = NSColor.clear.cgColor
+        vfx.layer?.cornerRadius = panelCornerRadius
+        vfx.layer?.cornerCurve = .continuous
+        vfx.layer?.masksToBounds = true
+        vfx.addSubview(dropContainer)
+        panel.contentView = vfx
+    }
+
+    private static func makeContinuousRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let cap = cornerRadius + 2
+        let edge = cap * 2 + 4
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let path = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).path(in: rect).cgPath
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.addPath(path)
+            ctx.fillPath()
+            return true
         }
+        image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+        image.resizingMode = .stretch
+        return image
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -187,11 +191,6 @@ final class QuickOverlayController: ObservableObject {
     func applyAppearance(isDark: Bool) {
         isDarkMode = isDark
         panel.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        if #available(macOS 26.0, *), let glass = glassBackground as? NSGlassEffectView {
-            glass.tintColor = isDark
-                ? NSColor(white: 0.14, alpha: 0.34)
-                : NSColor.white.withAlphaComponent(0.54)
-        }
     }
 
     func warmUp() {
@@ -239,6 +238,7 @@ final class QuickOverlayController: ObservableObject {
         panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
         panel.makeMain()
+        panel.invalidateShadow()
         if wasInactive {
             NSRunningApplication.current.activate(options: [])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
@@ -323,7 +323,7 @@ final class QuickOverlayController: ObservableObject {
     }
 
     fileprivate func updateHeight(_ newHeight: CGFloat) {
-        let clamped = min(max(newHeight, 74), 540)
+        let clamped = min(max(newHeight, 64), 540)
         guard abs(clamped - currentHeight) > 1 else { return }
         let oldFrame = panel.frame
         let topY = oldFrame.maxY
@@ -346,11 +346,15 @@ final class QuickOverlayController: ObservableObject {
             }
         }
 
-        NSAnimationContext.runAnimationGroup { ctx in
+        NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.20
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().setFrame(nextFrame, display: true)
-        }
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.panel.invalidateShadow()
+            }
+        })
     }
 
     private func positionOnActiveScreenIfNeeded() {

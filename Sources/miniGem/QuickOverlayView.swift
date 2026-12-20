@@ -65,7 +65,7 @@ struct QuickOverlayView: View {
         let explicitLines = draftText.components(separatedBy: "\n")
         var total = 0
         for line in explicitLines {
-            total += max(1, Int(ceil(Double(max(1, line.count)) / 48.0)))
+            total += max(1, Int(ceil(Double(max(1, line.count)) / 44.0)))
         }
         return min(max(total, 1), 4)
     }
@@ -74,8 +74,8 @@ struct QuickOverlayView: View {
         if hasThread {
             return 520
         }
-        let extraComposerHeight = CGFloat(estimatedComposerLines - 1) * 20
-        var height: CGFloat = 74 + extraComposerHeight
+        let extraComposerHeight = CGFloat(estimatedComposerLines - 1) * 22
+        var height: CGFloat = 64 + extraComposerHeight
         if hasAttachment { height += 68 }
         if engine.signedOut { height += 54 }
         if engine.errorBanner != nil || speech.errorMessage != nil { height += 44 }
@@ -84,14 +84,31 @@ struct QuickOverlayView: View {
 
     private static let geminiAccent = Color(red: 0.34, green: 0.56, blue: 1.0)
 
+    private var spotlightTint: Color {
+        colorScheme == .dark
+            ? Color(red: 0.16, green: 0.16, blue: 0.17).opacity(0.38)
+            : Color.white.opacity(0.30)
+    }
+
+    private var spotlightDivider: some View {
+        Rectangle()
+            .fill(colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08))
+            .frame(height: 0.75)
+            .padding(.horizontal, 16)
+    }
+
     var body: some View {
         ZStack {
+            // Subtle Spotlight surface diffusion tint layered over the native .hudWindow Gaussian blur
+            spotlightTint
+                .allowsHitTesting(false)
+
             VStack(spacing: 0) {
                 if hasThread {
                     headerBar
-                    Divider().opacity(0.18)
+                    spotlightDivider
                     threadScrollView
-                    Divider().opacity(0.16)
+                    spotlightDivider
                 }
 
                 if engine.signedOut {
@@ -107,6 +124,16 @@ struct QuickOverlayView: View {
                 }
 
                 composerBar
+            }
+
+            // Crisp Spotlight 1px perimeter specular rim (hidden while Siri glow takes over the rim)
+            if glowMode == .idle {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(
+                        colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.10),
+                        lineWidth: colorScheme == .dark ? 0.9 : 0.75
+                    )
+                    .allowsHitTesting(false)
             }
 
             // Siri / Apple Intelligence animated inward border glow (observes levelMeter directly; paused when hidden/idle)
@@ -464,16 +491,20 @@ struct QuickOverlayView: View {
 
     // MARK: - Composer Bar
 
+    private var composerButtonFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.065)
+    }
+
     private var composerBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 11) {
             // Left icon: Gemini Sparkle or live Siri Waveform when speaking
             if speech.isListening {
                 SiriWaveformBars(levelMeter: speech.levelMeter, isVisible: isPanelVisible)
-                    .frame(width: 30)
+                    .frame(width: 28)
                     .transition(.scale.combined(with: .opacity))
             } else {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 18.5, weight: .medium))
                     .foregroundStyle(
                         LinearGradient(
                             colors: [Color(red: 0.30, green: 0.64, blue: 1.0), Color(red: 0.80, green: 0.42, blue: 0.98)],
@@ -481,10 +512,10 @@ struct QuickOverlayView: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 30)
+                    .frame(width: 28)
             }
 
-            // Prompt input field
+            // Prompt input field (Spotlight-scale typography)
             TextField(
                 speech.isListening
                     ? "Listening…"
@@ -494,7 +525,7 @@ struct QuickOverlayView: View {
             )
             .id(composerID)
             .textFieldStyle(.plain)
-            .font(.system(size: 15, weight: .regular))
+            .font(.system(size: 17.5, weight: .regular))
             .lineLimit(1...4)
             .focused($isInputFocused)
             .onSubmit {
@@ -507,11 +538,11 @@ struct QuickOverlayView: View {
             Button(action: onPickImage) {
                 ZStack {
                     Circle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: 34, height: 34)
+                        .fill(composerButtonFill)
+                        .frame(width: 32, height: 32)
                     Image(systemName: "photo.badge.plus")
                         .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.82))
+                        .foregroundStyle(.primary.opacity(0.86))
                 }
             }
             .buttonStyle(.plain)
@@ -533,12 +564,12 @@ struct QuickOverlayView: View {
                                         endPoint: .bottomTrailing
                                     )
                                 )
-                                : AnyShapeStyle(Color.primary.opacity(0.08))
+                                : AnyShapeStyle(composerButtonFill)
                         )
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
                     Image(systemName: speech.isListening ? "mic.fill" : "mic")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(speech.isListening ? Color.white : Color.primary.opacity(0.82))
+                        .foregroundStyle(speech.isListening ? Color.white : Color.primary.opacity(0.86))
                 }
             }
             .buttonStyle(.plain)
@@ -549,10 +580,10 @@ struct QuickOverlayView: View {
                 Button(action: { engine.stopGenerating() }) {
                     ZStack {
                         Circle()
-                            .fill(Color.primary.opacity(0.14))
-                            .frame(width: 34, height: 34)
+                            .fill(Color.primary.opacity(0.15))
+                            .frame(width: 32, height: 32)
                         Image(systemName: "stop.fill")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(.primary)
                     }
                 }
@@ -565,15 +596,15 @@ struct QuickOverlayView: View {
                             .fill(
                                 canSend
                                     ? (colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.84))
-                                    : Color.primary.opacity(0.08)
+                                    : composerButtonFill
                             )
-                            .frame(width: 34, height: 34)
+                            .frame(width: 32, height: 32)
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 14, weight: .bold))
+                            .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(
                                 canSend
                                     ? (colorScheme == .dark ? Color.black : Color.white)
-                                    : Color.secondary.opacity(0.6)
+                                    : Color.secondary.opacity(0.65)
                             )
                     }
                 }
@@ -582,7 +613,7 @@ struct QuickOverlayView: View {
                 .help("Send (Return)")
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .animation(.spring(response: 0.26, dampingFraction: 0.84), value: speech.isListening)
     }
