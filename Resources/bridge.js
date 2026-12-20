@@ -235,6 +235,16 @@
       box-sizing: border-box !important;
     }
 
+    /* Compact macOS-scale typography for the sidebar footer profile name & plan label */
+    [data-minigem-profile-name="1"] {
+      font-size: 12px !important;
+      line-height: 15px !important;
+    }
+    [data-minigem-profile-sub="1"] {
+      font-size: 10.5px !important;
+      line-height: 13px !important;
+    }
+
     /* Fix stray top-left bullet dot: ensure ul li establishes the positioning context for gemini-refined's ::before bullet */
     message-content .markdown-main-panel ul li {
       position: relative !important;
@@ -550,6 +560,32 @@
         child.setAttribute('data-minigem-sidebar-fill', '1');
       } else if (leftInset <= 14 && cr.width >= prevW - 48 && cr.width <= prevW + 4) {
         child.setAttribute('data-minigem-sidebar-inset', '1');
+      }
+    }
+
+    // Compact profile name & tier subtitle next to the bottom-left sidebar avatar
+    if (!sidebar.querySelector('[data-minigem-profile-name="1"]')) {
+      const vh = window.innerHeight;
+      for (const img of sidebar.querySelectorAll('img')) {
+        const ir = img.getBoundingClientRect();
+        if (ir.top < vh * 0.65 || ir.width < 18 || ir.width > 52) continue;
+        let row = img.parentElement;
+        while (row && row !== sidebar && row.getBoundingClientRect().height <= 76 && row.getBoundingClientRect().width < prevW * 0.6) {
+          row = row.parentElement;
+        }
+        if (!row || row === sidebar) continue;
+        const textNodes = [...row.querySelectorAll('span, div, p')].filter((el) => {
+          if (el.children.length > 0 || el.closest('button, mat-icon, svg')) return false;
+          const t = (el.textContent || '').trim();
+          return t.length >= 2 && el.getBoundingClientRect().height > 0;
+        });
+        if (textNodes.length >= 1) {
+          textNodes[0].setAttribute('data-minigem-profile-name', '1');
+          for (let i = 1; i < textNodes.length; i++) {
+            textNodes[i].setAttribute('data-minigem-profile-sub', '1');
+          }
+          break;
+        }
       }
     }
   };
