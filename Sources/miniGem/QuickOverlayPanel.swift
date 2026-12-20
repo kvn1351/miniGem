@@ -25,7 +25,7 @@ final class QuickOverlayController: ObservableObject {
     private let panel: FloatingAssistantPanel
     private let panelWidth: CGFloat = 620
     private let panelCornerRadius: CGFloat = 26
-    private var currentHeight: CGFloat = 64
+    private var currentHeight: CGFloat = 66
     private var hasPositionedOnce = false
     private var isImagePickerOpen = false
     private var previousApp: NSRunningApplication?
@@ -33,7 +33,7 @@ final class QuickOverlayController: ObservableObject {
 
     init() {
         panel = FloatingAssistantPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 64),
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 66),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -323,7 +323,7 @@ final class QuickOverlayController: ObservableObject {
     }
 
     fileprivate func updateHeight(_ newHeight: CGFloat) {
-        let clamped = min(max(newHeight, 64), 540)
+        let clamped = min(max(newHeight, 66), 540)
         guard abs(clamped - currentHeight) > 1 else { return }
         let oldFrame = panel.frame
         let topY = oldFrame.maxY

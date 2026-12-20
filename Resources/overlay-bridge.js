@@ -347,6 +347,14 @@
     }
   };
 
+  const formatModelWithThinking = (base, level) => {
+    if (!base || !level) return base;
+    if (base.includes('(')) return base;
+    const escaped = level.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(base)) return base;
+    return `${base} (${level})`;
+  };
+
   const currentModelName = () => {
     const btn = [...document.querySelectorAll('bard-mode-switcher button, button[aria-label^="Open mode picker"]')]
       .find(el => el.getClientRects().length > 0);
@@ -361,7 +369,7 @@
       cachedThinkingKey = key;
       cachedThinkingModel = base;
       cachedThinkingLevel = inline;
-      return `${base} (${inline})`;
+      return formatModelWithThinking(base, inline);
     }
     if (cachedThinkingKey !== key && !probingThinking && !busyWithAction && !attaching && !stopButton()) {
       const desired = desiredOverlayPrefs();
@@ -374,7 +382,7 @@
       }
     }
     if (cachedThinkingModel === base && cachedThinkingLevel) {
-      return `${base} (${cachedThinkingLevel})`;
+      return formatModelWithThinking(base, cachedThinkingLevel);
     }
     return base;
   };

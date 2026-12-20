@@ -65,7 +65,7 @@ struct QuickOverlayView: View {
         let explicitLines = draftText.components(separatedBy: "\n")
         var total = 0
         for line in explicitLines {
-            total += max(1, Int(ceil(Double(max(1, line.count)) / 44.0)))
+            total += max(1, Int(ceil(Double(max(1, line.count)) / 38.0)))
         }
         return min(max(total, 1), 4)
     }
@@ -74,8 +74,8 @@ struct QuickOverlayView: View {
         if hasThread {
             return 520
         }
-        let extraComposerHeight = CGFloat(estimatedComposerLines - 1) * 22
-        var height: CGFloat = 64 + extraComposerHeight
+        let extraComposerHeight = CGFloat(estimatedComposerLines - 1) * 25
+        var height: CGFloat = 66 + extraComposerHeight
         if hasAttachment { height += 68 }
         if engine.signedOut { height += 54 }
         if engine.errorBanner != nil || speech.errorMessage != nil { height += 44 }
@@ -86,8 +86,8 @@ struct QuickOverlayView: View {
 
     private var spotlightTint: Color {
         colorScheme == .dark
-            ? Color(red: 0.16, green: 0.16, blue: 0.17).opacity(0.38)
-            : Color.white.opacity(0.30)
+            ? Color(red: 0.08, green: 0.08, blue: 0.09).opacity(0.56)
+            : Color.white.opacity(0.34)
     }
 
     private var spotlightDivider: some View {
@@ -504,7 +504,7 @@ struct QuickOverlayView: View {
                     .transition(.scale.combined(with: .opacity))
             } else {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 18.5, weight: .medium))
+                    .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(
                         LinearGradient(
                             colors: [Color(red: 0.30, green: 0.64, blue: 1.0), Color(red: 0.80, green: 0.42, blue: 0.98)],
@@ -515,7 +515,7 @@ struct QuickOverlayView: View {
                     .frame(width: 28)
             }
 
-            // Prompt input field (Spotlight-scale typography)
+            // Prompt input field (21pt triggers Apple's optical SF Pro Display metrics, matching Spotlight)
             TextField(
                 speech.isListening
                     ? "Listening…"
@@ -525,7 +525,7 @@ struct QuickOverlayView: View {
             )
             .id(composerID)
             .textFieldStyle(.plain)
-            .font(.system(size: 17.5, weight: .regular))
+            .font(.system(size: 21, weight: .regular))
             .lineLimit(1...4)
             .focused($isInputFocused)
             .onSubmit {
