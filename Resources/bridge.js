@@ -473,68 +473,90 @@
     if (!sidebar) return;
     if (sidebar.querySelector('[data-minigem-pinned-nav="1"]')) return;
 
-    // Locate the scrollable middle region inside the sidebar
-    const scrollCandidates = [...sidebar.querySelectorAll('*')].filter((el) => {
-      const cs = getComputedStyle(el);
-      const oy = cs.overflowY;
-      if (oy !== 'auto' && oy !== 'scroll' && oy !== 'overlay') return false;
-      const r = el.getBoundingClientRect();
-      return r.height >= 120 && r.width >= 140;
-    });
-    if (!scrollCandidates.length) return;
+    // 1. Find the actual primary nav buttons (Library, Images, Scheduled, Customise, More) bottom-up
+    const navLabelRe = /^(library|images|scheduled|customise|customize|more|gems|explore gems|my stuff)$/i;
+    const cleanText = (el) => {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('mat-icon, svg, .cdk-visually-hidden, .sr-only').forEach(n => n.remove());
+      return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+    };
 
-    // Prefer the primary scrollable container that holds Library/Images/Scheduled/Customise/More or Notebooks/All
-    const navKeyword = /\b(library|images|scheduled|customise|customize|more|gems|explore gems|my stuff)\b/i;
-    const scrollKeyword = /\b(notebooks|new notebook|recent|chats|all)\b/i;
-    const scrollEl = scrollCandidates.find(el => navKeyword.test(el.textContent || ''))
-      || scrollCandidates[0];
+    const navMatches = [];
+    for (const el of sidebar.querySelectorAll('a, button, [role="button"], [role="link"], [role="listitem"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.height < 18 || r.height > 64 || r.width < 40) continue;
+      const t = cleanText(el);
+      if (navLabelRe.test(t)) {
+        // Avoid adding both an inner button and its outer listitem for the same item
+        if (!navMatches.some(m => m.contains(el) || el.contains(m))) {
+          navMatches.push(el);
+        }
+      }
+    }
+    if (!navMatches.length) return;
+
+    // 2. Find the nearest scrollable ancestor inside the sidebar containing these buttons
+    let scrollEl = null;
+    let cur = navMatches[0].parentElement;
+    while (cur && cur !== sidebar && sidebar.contains(cur)) {
+      const oy = getComputedStyle(cur).overflowY;
+      if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+        scrollEl = cur;
+        break;
+      }
+      cur = cur.parentElement;
+    }
     if (!scrollEl || !scrollEl.parentElement || !sidebar.contains(scrollEl.parentElement)) return;
 
-    // Descend through any single-child wrapper inside scrollEl to find the section list
-    let listParent = scrollEl;
-    while (listParent.children.length === 1 && listParent.firstElementChild) {
-      const only = listParent.firstElementChild;
-      if (only.children.length === 0) break;
-      listParent = only;
+    // Only consider nav buttons that actually live inside this scroll container
+    const insideScroll = navMatches.filter(el => scrollEl.contains(el));
+    if (!insideScroll.length) return;
+
+    // 3. Find the lowest common ancestor of the matched nav buttons inside scrollEl
+    let lca = insideScroll[0].parentElement;
+    while (lca && lca !== scrollEl && !insideScroll.every(el => lca.contains(el))) {
+      lca = lca.parentElement;
     }
+    if (!lca) return;
 
-    const toPin = [];
-    for (const child of [...listParent.children]) {
-      const text = (child.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!text) continue;
-      // Stop as soon as we reach Notebooks, All/Recent chat list, or an actual conversation link
-      const hasChatLink = Boolean(child.querySelector('a[href*="/app/"]'));
-      const hasScrollSection = scrollKeyword.test(text) && !navKeyword.test(text);
-      if (hasChatLink || hasScrollSection) break;
+    const containsChatsOrNotebooks = (el) => {
+      if (el.querySelector('a[href*="/app/"]')) return true;
+      const txt = (el.textContent || '');
+      return /\bnotebooks\b/i.test(txt) || /\bnew notebook\b/i.test(txt);
+    };
 
-      // If a single container wraps BOTH nav items and Notebooks/All, inspect one level deeper instead
-      if (navKeyword.test(text) && scrollKeyword.test(text)) {
-        for (const sub of [...child.children]) {
-          const subText = (sub.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!subText) continue;
-          if (sub.querySelector('a[href*="/app/"]') || (scrollKeyword.test(subText) && !navKeyword.test(subText))) break;
-          if (navKeyword.test(subText)) toPin.push(sub);
+    // Either pin the whole self-contained nav group (if it doesn't also wrap Notebooks/chats),
+    // or pin each nav button's direct wrapper element inside the shared container.
+    let toPin = [];
+    if (lca !== scrollEl && !containsChatsOrNotebooks(lca)) {
+      // Walk up through single-purpose wrappers that still don't contain Notebooks/chats
+      let group = lca;
+      while (group.parentElement && group.parentElement !== scrollEl && !containsChatsOrNotebooks(group.parentElement)) {
+        group = group.parentElement;
+      }
+      toPin = [group];
+    } else {
+      const seen = new Set();
+      for (const btn of insideScroll) {
+        let item = btn;
+        while (item.parentElement && item.parentElement !== lca && !containsChatsOrNotebooks(item.parentElement)) {
+          item = item.parentElement;
         }
-        break;
-      }
-
-      if (navKeyword.test(text)) {
-        toPin.push(child);
-      } else if (toPin.length > 0) {
-        break;
+        if (!seen.has(item)) {
+          seen.add(item);
+          toPin.push(item);
+        }
       }
     }
-
     if (!toPin.length) return;
 
-    // Preserve horizontal alignment if scrollEl (or its inner wrapper) supplied horizontal padding
-    const parentRect = scrollEl.parentElement.getBoundingClientRect();
-    const firstRect = toPin[0].getBoundingClientRect();
-    const ml = Math.max(0, Math.round(firstRect.left - parentRect.left));
-    const mr = Math.max(0, Math.round(parentRect.right - firstRect.right));
-
-    // Ensure scrollEl's parent is a flex column so pinned nav stays static above the scrollable chat list
+    // 4. Preserve exact horizontal alignment when moving out of scrollEl into scrollEl's parent flex column
     const host = scrollEl.parentElement;
+    const hostRect = host.getBoundingClientRect();
+    const firstRect = toPin[0].getBoundingClientRect();
+    const targetLeftOffset = Math.max(0, Math.round(firstRect.left - hostRect.left));
+    const targetRightOffset = Math.max(0, Math.round(hostRect.right - firstRect.right));
+
     const hostStyle = getComputedStyle(host);
     if (!hostStyle.display.includes('flex') || hostStyle.flexDirection !== 'column') {
       host.style.display = 'flex';
@@ -543,13 +565,8 @@
     scrollEl.setAttribute('data-minigem-scroll-pane', '1');
 
     for (const node of toPin) {
-      const nodeStyle = getComputedStyle(node);
-      const existingML = parseFloat(nodeStyle.marginLeft || '0');
-      const existingMR = parseFloat(nodeStyle.marginRight || '0');
-      const extraML = Math.max(0, ml - Math.round(existingML));
-      const extraMR = Math.max(0, mr - Math.round(existingMR));
-      node.style.setProperty('--minigem-pin-ml', `${existingML + extraML}px`);
-      node.style.setProperty('--minigem-pin-mr', `${existingMR + extraMR}px`);
+      node.style.setProperty('--minigem-pin-ml', `${targetLeftOffset}px`);
+      node.style.setProperty('--minigem-pin-mr', `${targetRightOffset}px`);
       node.setAttribute('data-minigem-pinned-nav', '1');
       host.insertBefore(node, scrollEl);
     }
