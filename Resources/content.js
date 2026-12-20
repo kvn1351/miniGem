@@ -2176,10 +2176,36 @@ function pick(o) {
     if (dataHeader) dataHeader.insertAdjacentElement('beforebegin', item);
     else container.append(item);
   };
+  const hideOpenInMacAppItem = menu => {
+    if (!menu) return;
+    for (const el of menu.querySelectorAll('gem-menu-item, [role="menuitem"], button, a')) {
+      if (el.hasAttribute('data-minigem-hide-upsell')) continue;
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('mat-icon, svg, .cdk-visually-hidden, .sr-only').forEach(n => n.remove());
+      const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!/^open\s+in\s+(?:mac|desktop)\s+app$/i.test(text)) continue;
+      let target = el;
+      let cur = el.parentElement;
+      while (cur && cur !== menu && !cur.matches('.mat-mdc-menu-content, gem-menu, [role="menu"]')) {
+        const otherItems = [...cur.querySelectorAll('gem-menu-item, [role="menuitem"], button, a')]
+          .filter(n => n !== el && !el.contains(n) && !n.hasAttribute('data-minigem-hide-upsell'));
+        if (otherItems.length > 0) break;
+        target = cur;
+        cur = cur.parentElement;
+      }
+      target.setAttribute('data-minigem-hide-upsell', '1');
+    }
+  };
+
   let settingsMenuFrame = 0;
   const syncSettingsMenus = () => {
     settingsMenuFrame = 0;
-    for (const menu of document.querySelectorAll('.cdk-overlay-pane [role="menu"], .mat-mdc-menu-panel.desktop-settings-menu, gem-menu[role="menu"]')) {
+    const menus = new Set(document.querySelectorAll('.cdk-overlay-pane [role="menu"], .mat-mdc-menu-panel, gem-menu[role="menu"]'));
+    try {
+      document.querySelectorAll('[popover]:popover-open').forEach(p => menus.add(p));
+    } catch (_) {}
+    for (const menu of menus) {
+      hideOpenInMacAppItem(menu);
       injectSettingsMenuItem(menu);
     }
   };
