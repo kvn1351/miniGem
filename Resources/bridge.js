@@ -32,9 +32,18 @@
     body,
     [data-minigem-shell="1"],
     [data-minigem-sidebar="1"],
-    [data-minigem-glass-clear="1"] {
+    [data-minigem-glass-clear="1"],
+    [data-minigem-gradient-clear="1"] {
       background: transparent !important;
       background-color: transparent !important;
+      background-image: none !important;
+      box-shadow: none !important;
+    }
+
+    /* Remove opaque linear-gradient scroll fade strips drawn by pseudo-elements inside the glass sidebar */
+    [data-minigem-sidebar="1"] *::before,
+    [data-minigem-sidebar="1"] *::after {
+      background-image: none !important;
       box-shadow: none !important;
     }
 
@@ -155,6 +164,7 @@
         activeSidebar.removeAttribute('data-minigem-sidebar');
         document.querySelectorAll('[data-minigem-shell="1"]').forEach(el => el.removeAttribute('data-minigem-shell'));
         document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
+        document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
       }
       activeSidebar = sidebar;
 
@@ -171,13 +181,24 @@
           p = p.parentElement;
         }
 
-        // Clear any opaque neutral surface backgrounds inside the sidebar while keeping accent buttons (like Sign in) intact
+        // Clear opaque neutral surface backgrounds and scroll-fade gradient bars inside the sidebar
         const descendants = sidebar.querySelectorAll('*');
         for (const el of descendants) {
-          if (el.hasAttribute('data-minigem-glass-clear')) continue;
           const tag = el.tagName;
           if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'INPUT' || tag === 'MAT-ICON') continue;
-          const bg = parseRGBA(getComputedStyle(el).backgroundColor);
+          const style = getComputedStyle(el);
+
+          if (!el.hasAttribute('data-minigem-gradient-clear')) {
+            const bgImg = style.backgroundImage || '';
+            const shadow = style.boxShadow || '';
+            if (bgImg.includes('gradient(') || (shadow && shadow !== 'none' && !el.closest('button, a[href]'))) {
+              el.setAttribute('data-minigem-gradient-clear', '1');
+              continue;
+            }
+          }
+
+          if (el.hasAttribute('data-minigem-glass-clear')) continue;
+          const bg = parseRGBA(style.backgroundColor);
           if (!bg || bg.a < 0.65) continue;
           const chroma = Math.max(bg.r, bg.g, bg.b) - Math.min(bg.r, bg.g, bg.b);
           // Only clear neutral white/grey/charcoal surfaces (leave blue Sign-in buttons, colored badges, etc. alone)
@@ -271,6 +292,7 @@
     }
     // Reset cached sidebar surface colors so light/dark swap re-evaluates cleanly
     document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
+    document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
     lastSurface = null;
     lastReportedKey = '';
     requestAnimationFrame(() => {
