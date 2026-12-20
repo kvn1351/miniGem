@@ -223,9 +223,9 @@
       backdrop-filter: none !important;
     }
 
-    /* Push full-screen image/file preview lightbox headers below the macOS traffic lights */
+    /* Keep any full-screen lightbox root cleanly sized when clearing macOS traffic lights */
     [data-minigem-lightbox-header="1"] {
-      transform: translateY(34px) !important;
+      box-sizing: border-box !important;
     }
 
     /* Fix stray top-left bullet dot: ensure ul li establishes the positioning context for gemini-refined's ::before bullet */
@@ -919,92 +919,83 @@
     }
 
     // Offset any full-screen image/file preview lightbox header colliding with the top-left macOS traffic lights.
-    // Handles light DOM, Shadow DOM, non-button clickable icons, and full-screen preview iframes.
-    const isExcludedTopLeft = (el) => Boolean(
-      el.closest?.('[data-minigem-sidebar="1"], [data-minigem-logo="1"], [data-minigem-lightbox-header="1"], top-bar-actions, bard-mode-switcher')
-    );
+    // Detects any full-screen layer covering the sidebar at (20, midY), then shifts its top header row down by 36px.
+    const offsetFullscreenLightbox = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      if (vw < 300 || vh < 200) return;
 
-    const deepElementsAt = (px, py) => {
-      const out = [];
-      const walk = (root) => {
-        if (!root?.elementsFromPoint) return;
-        for (const el of root.elementsFromPoint(px, py)) {
-          if (out.includes(el)) continue;
-          out.push(el);
-          if (el.shadowRoot) walk(el.shadowRoot);
-        }
-      };
-      walk(document);
-      return out;
-    };
+      const topEl = document.elementsFromPoint(20, Math.round(vh * 0.5))[0];
+      if (!topEl || topEl === document.documentElement || topEl === document.body) return;
+      if (topEl.closest?.('[data-minigem-sidebar="1"], [data-minigem-main-pane="1"], #minigem-sidebar-resizer')) return;
+      if (activeSidebar && (topEl === activeSidebar || activeSidebar.contains(topEl))) return;
 
-    let collidingTarget = null;
-    const probePoints = [
-      [36, 36], [48, 36], [64, 36], [88, 36],
-      [36, 28], [48, 28], [64, 28], [88, 28],
-      [44, 44], [88, 44],
-    ];
-    for (const [px, py] of probePoints) {
-      for (const el of deepElementsAt(px, py)) {
-        if (el === document.documentElement || el === document.body) continue;
-        if (isExcludedTopLeft(el)) continue;
-
-        // If a full-screen iframe covers the window (e.g., Google preview iframe), clear the traffic-light bar
-        if (el.tagName === 'IFRAME') {
-          const ir = el.getBoundingClientRect();
-          if (ir.width >= window.innerWidth * 0.75 && ir.height >= window.innerHeight * 0.75 && ir.top <= 12) {
-            try {
-              const idoc = el.contentDocument;
-              if (idoc?.body) {
-                const ibtn = idoc.querySelector('button, [role="button"]');
-                if (ibtn) {
-                  let hdr = ibtn;
-                  let p = ibtn.parentElement;
-                  while (p && p !== idoc.body && p.getBoundingClientRect().height <= 110 && p.getBoundingClientRect().top < 56) {
-                    hdr = p;
-                    p = p.parentElement;
-                  }
-                  hdr.style.setProperty('transform', 'translateY(34px)', 'important');
-                  collidingTarget = hdr;
-                  break;
-                }
-              }
-            } catch (_) {
-              // Cross-origin iframe is handled by the subframe script in main.swift
-            }
-          }
-          continue;
-        }
-
-        const clickable = el.closest?.('button, [role="button"], gem-icon-button')
-          || ((el.tagName === 'MAT-ICON' || el.tagName === 'SVG' || getComputedStyle(el).cursor === 'pointer') ? el : null);
-        if (clickable && !isExcludedTopLeft(clickable)) {
-          const br = clickable.getBoundingClientRect();
-          if (br.width >= 12 && br.height >= 12 && br.width <= 120 && br.height <= 90 && br.top >= 0 && br.top < 54 && br.left >= 0 && br.left < 140) {
-            collidingTarget = clickable;
-            break;
-          }
-        }
-      }
-      if (collidingTarget) break;
-    }
-
-    if (collidingTarget && !collidingTarget.hasAttribute('data-minigem-lightbox-header')) {
-      let header = collidingTarget;
-      let cur = collidingTarget.parentElement;
+      // Walk up to the outermost full-screen lightbox container (does not contain the sidebar)
+      let lightbox = topEl;
+      let cur = topEl.parentElement;
       while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (activeSidebar && cur.contains(activeSidebar)) break;
         const cr = cur.getBoundingClientRect();
-        if (cr.height <= 110 && cr.top < 56) {
-          header = cur;
-        } else {
-          break;
+        if (cr.width >= vw * 0.8 && cr.height >= vh * 0.8) {
+          lightbox = cur;
         }
         cur = cur.parentElement;
       }
-      header.setAttribute('data-minigem-lightbox-header', '1');
-      // Inline !important ensures Shadow DOM headers shift cleanly too
-      header.style.setProperty('transform', 'translateY(34px)', 'important');
-    }
+
+      const lr = lightbox.getBoundingClientRect();
+      if (lr.width < vw * 0.8 || lr.height < vh * 0.8 || lr.top > 12) return;
+      if (lightbox.hasAttribute('data-minigem-lightbox-shifted')) return;
+
+      // Collect elements inside lightbox (both light DOM and open Shadow DOM)
+      const collectAll = (root, out = []) => {
+        if (!root?.querySelectorAll) return out;
+        for (const el of root.querySelectorAll('*')) {
+          out.push(el);
+          if (el.shadowRoot) collectAll(el.shadowRoot, out);
+        }
+        return out;
+      };
+
+      const nodes = [lightbox, ...collectAll(lightbox)];
+
+      // Prefer the outermost header/toolbar bar at the top of the lightbox (height 24..110px, top < 52px)
+      let headerBar = null;
+      for (const el of nodes) {
+        if (el === lightbox) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height >= 24 && r.height <= 110 && r.top >= -4 && r.top < 52 && r.width >= 100 && r.left < 140) {
+          // Pick the outermost bar containing the top-left controls (← + filename)
+          if (!headerBar || el.contains(headerBar) || (r.width > headerBar.getBoundingClientRect().width && !headerBar.contains(el))) {
+            headerBar = el;
+          }
+        }
+      }
+
+      if (headerBar) {
+        const cs = getComputedStyle(headerBar);
+        const curRect = headerBar.getBoundingClientRect();
+        const delta = Math.max(24, Math.round(44 - curRect.top));
+        if (cs.position === 'fixed' || cs.position === 'absolute') {
+          const curTop = parseFloat(cs.top);
+          const nextTop = Number.isFinite(curTop) ? curTop + delta : curRect.top + delta;
+          headerBar.style.setProperty('top', `${Math.round(nextTop)}px`, 'important');
+        } else {
+          const curMT = parseFloat(cs.marginTop || '0') || 0;
+          headerBar.style.setProperty('margin-top', `${Math.round(curMT + delta)}px`, 'important');
+        }
+        headerBar.setAttribute('data-minigem-lightbox-header', '1');
+        lightbox.setAttribute('data-minigem-lightbox-shifted', '1');
+      } else if (lightbox.tagName === 'IFRAME' || lightbox.querySelector('iframe')) {
+        const frame = lightbox.tagName === 'IFRAME' ? lightbox : lightbox.querySelector('iframe');
+        if (frame) {
+          frame.style.setProperty('padding-top', '36px', 'important');
+          frame.style.setProperty('box-sizing', 'border-box', 'important');
+          frame.style.setProperty('background', '#1e2022', 'important');
+          lightbox.setAttribute('data-minigem-lightbox-shifted', '1');
+        }
+      }
+    };
+    offsetFullscreenLightbox();
 
     if (!glassMenusAllowed()) {
       document.querySelectorAll('[data-minigem-glass-popover="1"]').forEach(el => el.removeAttribute('data-minigem-glass-popover'));
@@ -1172,6 +1163,10 @@
     setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 300);
     setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 1000);
     setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 2500);
+    // Lightweight watcher catches full-screen lightboxes regardless of where/when Angular mounts them
+    setInterval(() => {
+      if (document.visibilityState === 'visible') applyGlassPopovers();
+    }, 350);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observeLayout, { once: true });
   else observeLayout();
