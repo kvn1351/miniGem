@@ -59,20 +59,23 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         config.mediaTypesRequiringUserActionForPlayback = []
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 800), configuration: config)
 
-        // Keep the backing WKWebView inside an invisible offscreen window so WebKit never throttles
-        // Angular hydration, layout rects, file inputs, or streaming mutations.
+        // Keep the backing WKWebView on-screen with imperceptible non-zero alpha (0.001) so macOS WindowServer
+        // keeps document.visibilityState == "visible" and Angular @defer(on viewport) hydrates message-actions (Listen).
+        let screenOrigin = NSScreen.main?.visibleFrame.origin ?? .zero
         hostWindow = NSWindow(
-            contentRect: NSRect(x: -16000, y: -16000, width: 1024, height: 800),
+            contentRect: NSRect(x: screenOrigin.x, y: screenOrigin.y, width: 1024, height: 800),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
         hostWindow.isOpaque = false
-        hostWindow.alphaValue = 0
+        hostWindow.backgroundColor = .clear
+        hostWindow.alphaValue = 0.001
         hostWindow.ignoresMouseEvents = true
         hostWindow.hasShadow = false
+        hostWindow.sharingType = .none
         hostWindow.isReleasedWhenClosed = false
-        hostWindow.collectionBehavior = [.ignoresCycle, .stationary]
+        hostWindow.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary]
         hostWindow.contentView = webView
         hostWindow.orderBack(nil)
 

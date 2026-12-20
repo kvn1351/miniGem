@@ -403,7 +403,8 @@
     if (!container) return 'Reply not found.';
     const modelEl = container.querySelector('model-response') || container;
 
-    // Reveal hover-only action bars inside the hidden backing WebView
+    // Bring the reply into the backing viewport so Angular @defer(on viewport) hydrates message-actions
+    modelEl.scrollIntoView({ block: 'end' });
     modelEl.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
     modelEl.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
     container.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
