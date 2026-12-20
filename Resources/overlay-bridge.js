@@ -422,17 +422,26 @@
     }
 
     // 2. Otherwise open the 3-dot More menu on this specific reply and click official "Listen"
+    const isIconOnlyActionButton = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width > 64 || r.height > 64) return false;
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll?.('mat-icon, svg, .cdk-visually-hidden, .sr-only').forEach(n => n.remove());
+      const visibleText = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      return visibleText.length === 0;
+    };
+
     const findMoreButton = () => {
-      // Search both inside this turn container and any matching message-actions / footer bar for this turn
+      // Search specifically inside this turn's action bar & model-response, strictly excluding suggested follow-up chips!
       const actionBars = [
-        ...document.querySelectorAll('message-actions, .response-container-footer, .buttons-container-v2'),
+        ...document.querySelectorAll('message-actions, .buttons-container-v2'),
       ];
-      const turnActionBar = container.querySelector('message-actions, .response-container-footer, .buttons-container-v2')
+      const turnActionBar = container.querySelector('message-actions, .buttons-container-v2')
         || (typeof turnIndex === 'number' && actionBars[turnIndex])
-        || actionBars[actionBars.length - 1]
         || null;
 
-      const searchRoots = [turnActionBar, modelEl, container].filter(Boolean);
+      const searchRoots = [turnActionBar, modelEl].filter(Boolean);
       const seenSet = new Set();
       const allControls = [];
       for (const root of searchRoots) {
@@ -440,7 +449,7 @@
           if (seenSet.has(el)) continue;
           seenSet.add(el);
           if (isDisabledControl(el)) continue;
-          if (el.closest?.('user-query, code-block, .source-inline-chip-container, sources-carousel')) continue;
+          if (el.closest?.('user-query, code-block, .source-inline-chip-container, sources-carousel, [class*="suggest"], [class*="follow-up"], [class*="followup"], [class*="related-quer"], mat-chip, mat-chip-option')) continue;
           allControls.push(el);
         }
       }
@@ -457,8 +466,9 @@
         return { aria, hasPopup, testId, tooltip, iconText, fontIcon };
       };
 
-      // Priority A: explicit "more" / menu icon button (does not require non-zero rect in offscreen window)
+      // Priority A: explicit "more" / menu icon button
       const explicit = allControls.find((el) => {
+        if (!isIconOnlyActionButton(el)) return false;
         const m = readMeta(el);
         return m.testId.includes('more')
           || m.aria.includes('more')
@@ -471,34 +481,36 @@
       });
       if (explicit) return explicit;
 
-      // Priority B: direct mat-icon lookup for more_vert / more_horiz anywhere inside this turn
+      // Priority B: direct mat-icon lookup for more_vert / more_horiz inside this reply
       for (const root of searchRoots) {
         for (const icon of queryAllDeep(root, 'mat-icon')) {
-          if (icon.closest?.('user-query, code-block')) continue;
+          if (icon.closest?.('user-query, code-block, [class*="suggest"], [class*="follow-up"], [class*="followup"]')) continue;
           const t = (icon.textContent || '').trim().toLowerCase();
           const f = (icon.getAttribute('fonticon') || '').toLowerCase();
           if (t === 'more_vert' || t === 'more_horiz' || f === 'more_vert' || f === 'more_horiz') {
             const clickable = icon.closest('button, gem-icon-button, [role="button"]') || icon;
-            if (!isDisabledControl(clickable)) return clickable;
+            if (!isDisabledControl(clickable) && isIconOnlyActionButton(clickable)) return clickable;
           }
         }
       }
 
-      // Priority C: aria-haspopup="menu" or "true"
+      // Priority C: compact icon-only aria-haspopup="menu" button
       const popupTrigger = allControls.find((el) => {
+        if (!isIconOnlyActionButton(el)) return false;
         const m = readMeta(el);
-        return m.hasPopup === 'menu' || m.hasPopup === 'true' || m.hasPopup === 'listbox';
+        return m.hasPopup === 'menu';
       });
       if (popupTrigger) return popupTrigger;
 
-      // Priority D: last control inside the reply's action bar (👍 👎 ↻ 📋 ⋯)
+      // Priority D: last compact icon-only control inside the reply's dedicated message-actions bar (👍 👎 ↻ 📋 ⋯)
+      // Requires >= 2 icon buttons so we wait for Angular hydration and NEVER click a suggested follow-up chip!
       if (turnActionBar) {
         const barControls = queryAllDeep(turnActionBar, 'gem-icon-button, button, [role="button"]')
-          .filter(el => !isDisabledControl(el));
-        if (barControls.length) return barControls[barControls.length - 1];
+          .filter(el => !isDisabledControl(el) && isIconOnlyActionButton(el));
+        if (barControls.length >= 2) return barControls[barControls.length - 1];
       }
 
-      return allControls.length ? allControls[allControls.length - 1] : null;
+      return null;
     };
 
     const moreBtn = await wait(findMoreButton, 4000);
