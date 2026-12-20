@@ -61,6 +61,57 @@
       transform: translateY(38px) !important;
     }
 
+    /* Resizable sidebar width override (applied only when expanded) */
+    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] {
+      width: var(--minigem-sidebar-width) !important;
+      min-width: var(--minigem-sidebar-width) !important;
+      max-width: var(--minigem-sidebar-width) !important;
+      flex: 0 0 var(--minigem-sidebar-width) !important;
+    }
+    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-fill="1"] {
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+    }
+    [data-minigem-pane-offset="1"] {
+      margin-left: var(--minigem-sidebar-width) !important;
+    }
+
+    /* Native-feeling invisible drag grip along the sidebar right edge */
+    #minigem-sidebar-resizer {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      width: 9px;
+      margin-left: -4px;
+      z-index: 2147483000;
+      cursor: col-resize;
+      background: transparent;
+      display: none;
+      touch-action: none;
+    }
+    #minigem-sidebar-resizer::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 4px;
+      width: 2px;
+      background: transparent;
+      transition: background-color 120ms ease;
+    }
+    #minigem-sidebar-resizer:hover::after,
+    #minigem-sidebar-resizer.dragging::after {
+      background: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 24%, transparent);
+    }
+    html.minigem-resizing,
+    html.minigem-resizing * {
+      cursor: col-resize !important;
+      user-select: none !important;
+      -webkit-user-select: none !important;
+      transition: none !important;
+    }
+
     /* Soft macOS-style translucent hover states inside the glass sidebar */
     [data-minigem-sidebar="1"] a:hover,
     [data-minigem-sidebar="1"] [role="listitem"]:hover,
@@ -104,7 +155,7 @@
       for (const el of stack) {
         if (el === document.documentElement || el === document.body) continue;
         const r = el.getBoundingClientRect();
-        if (r.left <= 4 && r.top <= 56 && r.height >= vh * 0.65 && r.width >= 52 && r.width <= Math.min(440, vw * 0.45)) {
+        if (r.left <= 4 && r.top <= 56 && r.height >= vh * 0.65 && r.width >= 52 && r.width <= Math.min(520, vw * 0.5)) {
           hitCounts.set(el, (hitCounts.get(el) || 0) + 1);
         }
       }
@@ -154,7 +205,142 @@
 
   let activeSidebar = null;
   let activeLogo = null;
+  let activePaneOffset = null;
   let lastReportedKey = '';
+  let isResizingSidebar = false;
+  let savedSidebarWidth = null;
+  try {
+    const rawW = Number(localStorage.getItem('minigem:sidebarWidth'));
+    if (Number.isFinite(rawW) && rawW >= 200 && rawW <= 520) savedSidebarWidth = Math.round(rawW);
+  } catch (_) {}
+
+  const clampSidebarWidth = (w) => {
+    const maxW = Math.max(240, Math.min(480, Math.floor(window.innerWidth * 0.45)));
+    return Math.round(Math.min(maxW, Math.max(200, w)));
+  };
+
+  let resizerEl = null;
+  const ensureResizer = () => {
+    if (resizerEl && resizerEl.isConnected) return resizerEl;
+    if (!document.body) return null;
+    resizerEl = document.createElement('div');
+    resizerEl.id = 'minigem-sidebar-resizer';
+    resizerEl.title = 'Drag to resize sidebar (double-click to reset)';
+
+    resizerEl.addEventListener('mousedown', (event) => {
+      if (event.button !== 0 || !activeSidebar) return;
+      event.preventDefault();
+      event.stopPropagation();
+      isResizingSidebar = true;
+      resizerEl.classList.add('dragging');
+      document.documentElement.classList.add('minigem-resizing');
+
+      const onMove = (e) => {
+        if (!isResizingSidebar || !activeSidebar) return;
+        const nextW = clampSidebarWidth(e.clientX);
+        savedSidebarWidth = nextW;
+        applyCustomSidebarWidth(activeSidebar, nextW);
+        updateResizerPosition(nextW);
+        postSidebarLayout(nextW);
+      };
+
+      const onUp = () => {
+        if (!isResizingSidebar) return;
+        isResizingSidebar = false;
+        resizerEl?.classList.remove('dragging');
+        document.documentElement.classList.remove('minigem-resizing');
+        window.removeEventListener('mousemove', onMove, true);
+        window.removeEventListener('mouseup', onUp, true);
+        if (savedSidebarWidth) {
+          try { localStorage.setItem('minigem:sidebarWidth', String(savedSidebarWidth)); } catch (_) {}
+        }
+        applyGlassSidebar();
+      };
+
+      window.addEventListener('mousemove', onMove, true);
+      window.addEventListener('mouseup', onUp, true);
+    }, true);
+
+    resizerEl.addEventListener('dblclick', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      savedSidebarWidth = null;
+      try { localStorage.removeItem('minigem:sidebarWidth'); } catch (_) {}
+      clearCustomSidebarWidth();
+      applyGlassSidebar();
+    }, true);
+
+    document.body.appendChild(resizerEl);
+    return resizerEl;
+  };
+
+  const updateResizerPosition = (sidebarWidth) => {
+    const el = ensureResizer();
+    if (!el) return;
+    if (sidebarWidth >= 140) {
+      el.style.display = 'block';
+      el.style.left = `${sidebarWidth}px`;
+    } else {
+      el.style.display = 'none';
+    }
+  };
+
+  const clearCustomSidebarWidth = () => {
+    document.documentElement.style.removeProperty('--minigem-sidebar-width');
+    document.querySelectorAll('[data-minigem-custom-width="1"]').forEach(el => el.removeAttribute('data-minigem-custom-width'));
+    document.querySelectorAll('[data-minigem-sidebar-fill="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-fill'));
+    if (activePaneOffset) {
+      activePaneOffset.removeAttribute('data-minigem-pane-offset');
+      activePaneOffset = null;
+    }
+  };
+
+  const applyCustomSidebarWidth = (sidebar, width) => {
+    const clamped = clampSidebarWidth(width);
+    const prevRect = sidebar.getBoundingClientRect();
+    const prevW = prevRect.width;
+
+    // Tag full-width inner layout containers inside the sidebar so content stretches cleanly to match
+    if (!sidebar.hasAttribute('data-minigem-custom-width') && prevW >= 140) {
+      const children = sidebar.querySelectorAll('div, nav, aside, section, side-navigation-content, side-navigation-v2, .mat-drawer-inner-container');
+      for (const child of children) {
+        const cr = child.getBoundingClientRect();
+        if (cr.width >= prevW - 28 && cr.width <= prevW + 4 && cr.left <= prevRect.left + 20) {
+          child.setAttribute('data-minigem-sidebar-fill', '1');
+        }
+      }
+      // If a sibling content container offsets itself via margin-left (e.g., mat-drawer-content), keep it synced
+      const sibling = sidebar.nextElementSibling;
+      if (sibling) {
+        const ml = parseFloat(getComputedStyle(sibling).marginLeft || '0');
+        if (Math.abs(ml - prevW) < 16 && ml >= 140) {
+          activePaneOffset = sibling;
+          sibling.setAttribute('data-minigem-pane-offset', '1');
+        }
+      }
+    }
+
+    document.documentElement.style.setProperty('--minigem-sidebar-width', `${clamped}px`);
+    sidebar.setAttribute('data-minigem-custom-width', '1');
+  };
+
+  const postSidebarLayout = (sidebarWidth) => {
+    const handler = window.webkit?.messageHandlers?.miniGemLayout;
+    if (!handler) return;
+    const { surface, isDark } = readThemeSurfaceColor();
+    const payload = {
+      sidebarWidth,
+      isDark,
+      surfaceR: surface.r / 255,
+      surfaceG: surface.g / 255,
+      surfaceB: surface.b / 255,
+    };
+    const key = `${payload.sidebarWidth}|${payload.isDark}|${payload.surfaceR.toFixed(3)}|${payload.surfaceG.toFixed(3)}|${payload.surfaceB.toFixed(3)}`;
+    if (key !== lastReportedKey) {
+      lastReportedKey = key;
+      handler.postMessage(payload);
+    }
+  };
 
   const findTopLeftLogoElement = (sidebar) => {
     if (activeLogo && activeLogo.isConnected) return activeLogo;
@@ -183,14 +369,15 @@
   };
 
   const applyGlassSidebar = () => {
+    if (isResizingSidebar) return;
     try {
-      const handler = window.webkit?.messageHandlers?.miniGemLayout;
       const sidebar = (activeSidebar && activeSidebar.isConnected && activeSidebar.getBoundingClientRect().width > 20)
         ? activeSidebar
         : findSidebarElement();
 
       if (activeSidebar && activeSidebar !== sidebar) {
         activeSidebar.removeAttribute('data-minigem-sidebar');
+        clearCustomSidebarWidth();
         document.querySelectorAll('[data-minigem-shell="1"]').forEach(el => el.removeAttribute('data-minigem-shell'));
         document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
         document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
@@ -199,9 +386,16 @@
 
       let sidebarWidth = 0;
       if (sidebar) {
-        const rect = sidebar.getBoundingClientRect();
-        sidebarWidth = Math.round(Math.max(0, rect.right));
         sidebar.setAttribute('data-minigem-sidebar', '1');
+        let rect = sidebar.getBoundingClientRect();
+        // Apply persisted custom width only when the sidebar is expanded (not collapsed icon rail)
+        if (savedSidebarWidth && rect.width >= 140) {
+          applyCustomSidebarWidth(sidebar, savedSidebarWidth);
+          rect = sidebar.getBoundingClientRect();
+        } else if (rect.width < 140) {
+          clearCustomSidebarWidth();
+        }
+        sidebarWidth = Math.round(Math.max(0, rect.right));
 
         // Make every ancestor shell from sidebar up to <html> transparent
         let p = sidebar.parentElement;
@@ -248,22 +442,8 @@
       }
 
       document.documentElement.classList.toggle('minigem-sidebar-hidden', sidebarWidth < 20);
-
-      const { surface, isDark } = readThemeSurfaceColor();
-      if (handler) {
-        const payload = {
-          sidebarWidth,
-          isDark,
-          surfaceR: surface.r / 255,
-          surfaceG: surface.g / 255,
-          surfaceB: surface.b / 255,
-        };
-        const key = `${payload.sidebarWidth}|${payload.isDark}|${payload.surfaceR.toFixed(3)}|${payload.surfaceG.toFixed(3)}|${payload.surfaceB.toFixed(3)}`;
-        if (key !== lastReportedKey) {
-          lastReportedKey = key;
-          handler.postMessage(payload);
-        }
-      }
+      updateResizerPosition(sidebarWidth);
+      postSidebarLayout(sidebarWidth);
     } catch (_) {}
   };
 
@@ -306,8 +486,24 @@
       lastReportedKey = '';
       scheduleLayout();
     });
-    // Catch sidebar toggle clicks immediately without watching chat content mutations
-    document.addEventListener('click', () => {
+    // Catch sidebar toggle clicks cleanly: release custom width briefly so Gemini's collapse/expand transition works naturally
+    document.addEventListener('click', (event) => {
+      const btn = event.target?.closest?.('button');
+      if (btn) {
+        const label = (btn.getAttribute('aria-label') || btn.getAttribute('mattooltip') || '').toLowerCase();
+        const r = btn.getBoundingClientRect();
+        const isSidebarToggle = /collapse|expand|menu|sidebar|navigation|drawer/.test(label)
+          || (activeSidebar && activeSidebar.contains(btn) && r.top < 110 && r.left > 120);
+        if (isSidebarToggle) {
+          clearCustomSidebarWidth();
+          setTimeout(() => {
+            applyGlassSidebar();
+            attachSidebarObservers();
+          }, 80);
+          setTimeout(applyGlassSidebar, 360);
+          return;
+        }
+      }
       setTimeout(() => {
         applyGlassSidebar();
         attachSidebarObservers();

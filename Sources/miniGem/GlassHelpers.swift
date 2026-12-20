@@ -96,6 +96,8 @@ final class MainWindowBackdropView: NSView {
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         let clampedSidebar = min(max(0, sidebarWidth), bounds.width)
         if clampedSidebar > 8 {
             sidebarGlass.isHidden = false
@@ -108,6 +110,7 @@ final class MainWindowBackdropView: NSView {
             mainPaneBackground.frame = bounds
             divider.isHidden = true
         }
+        CATransaction.commit()
     }
 }
 
