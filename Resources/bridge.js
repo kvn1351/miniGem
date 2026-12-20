@@ -174,6 +174,10 @@
       max-width: calc(var(--minigem-live-sidebar-w, 280px) - 24px) !important;
       box-sizing: border-box !important;
     }
+    [data-minigem-sidebar="1"] [data-minigem-sidebar-row="1"] > :not([popover]):not([role="menu"]):not([role="dialog"]):not(gem-menu) {
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
     [data-minigem-pane-offset="1"] {
       margin-left: var(--minigem-sidebar-width) !important;
     }
@@ -557,7 +561,27 @@
         if (child.parentElement?.closest?.('[data-minigem-sidebar-row="1"]')) continue;
         const childLeft = Math.round(cr.left - prevRect.left);
         if (childLeft > 4) {
-          child.setAttribute('data-minigem-sidebar-row', '1');
+          // If this button is wrapped in one or more tight single-control pill wrappers (e.g., "More" host wrapper),
+          // constrain the OUTERMOST tight wrapper so outer and inner pills have identical width (no double pill edge).
+          let target = child;
+          let wrap = child.parentElement;
+          while (wrap && wrap !== sidebar && !isInsideOverlay(wrap)) {
+            const wr = wrap.getBoundingClientRect();
+            if (wr.height < 24 || wr.height > 64 || Math.abs(wr.height - cr.height) > 12) break;
+            const wrapLeft = Math.round(wr.left - prevRect.left);
+            if (wrapLeft <= 4) break;
+            const otherControls = [...wrap.querySelectorAll('a, button, [role="button"], [role="listitem"]')]
+              .filter(el => !isInsideOverlay(el) && el !== child && !child.contains(el));
+            if (otherControls.length > 0) break;
+            target.removeAttribute('data-minigem-sidebar-inset');
+            target.removeAttribute('data-minigem-sidebar-fill');
+            target.removeAttribute('data-minigem-sidebar-row');
+            target = wrap;
+            wrap = wrap.parentElement;
+          }
+          target.removeAttribute('data-minigem-sidebar-inset');
+          target.removeAttribute('data-minigem-sidebar-fill');
+          target.setAttribute('data-minigem-sidebar-row', '1');
         }
         continue;
       }
@@ -566,7 +590,10 @@
       if (leftInset <= 2 && cr.width >= prevW - 4 && cr.width <= prevW + 4) {
         child.setAttribute('data-minigem-sidebar-fill', '1');
       } else if (leftInset <= 14 && cr.width >= prevW - 48 && cr.width <= prevW + 4) {
-        child.setAttribute('data-minigem-sidebar-inset', '1');
+        const ccs = getComputedStyle(child);
+        if (parseFloat(ccs.marginLeft || '0') <= 2 && parseFloat(ccs.marginRight || '0') <= 2) {
+          child.setAttribute('data-minigem-sidebar-inset', '1');
+        }
       }
     }
 
