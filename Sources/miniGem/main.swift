@@ -62,9 +62,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
         backdrop.frame = window.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 1120, height: 780)
         backdrop.autoresizingMask = [.width, .height]
-        web.frame = backdrop.bounds
-        web.autoresizingMask = [.width, .height]
-        backdrop.addSubview(web)
+        backdrop.setEmbeddedWebView(web)
         window.contentView = backdrop
         installTitlebarThemeButton()
         window.center()
@@ -235,6 +233,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         NSApp.appearance = appearance
         window.appearance = appearance
+        backdrop.updateAppearance(isDark: isDark)
         overlay.applyAppearance(isDark: isDark)
         updateThemeButtonIcon()
         if pushToWeb {

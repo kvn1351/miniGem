@@ -41,28 +41,58 @@ struct LiquidGlassBackdrop: NSViewRepresentable {
 // MARK: - Main Window Native Translucent Sidebar Backdrop
 
 final class MainWindowBackdropView: NSView {
-    private let sidebarGlass = NSVisualEffectView()
+    private var glassView: NSView?
+    private var fallbackVibrancy: NSVisualEffectView?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
 
-        // Full-window native macOS behind-window translucent sidebar glass.
-        // The main chat pane paints its own opaque surface in CSS so the glass boundary
-        // stays 100% frame-locked to WebKit's GPU compositor during sidebar resizing and animations.
-        sidebarGlass.material = .sidebar
-        sidebarGlass.blendingMode = .behindWindow
-        sidebarGlass.state = .active
-        sidebarGlass.autoresizingMask = [.width, .height]
-        sidebarGlass.frame = bounds
-        addSubview(sidebarGlass)
+        if #available(macOS 26.0, *) {
+            // True macOS Liquid Glass (.clear style with subtle readability tint) so wallpaper
+            // shines vividly through Gemini's transparent sidebar while the main pane paints opaque CSS.
+            let glass = NSGlassEffectView(frame: bounds)
+            glass.style = .clear
+            glass.cornerRadius = 0
+            glass.tintColor = NSColor.black.withAlphaComponent(0.34)
+            glass.autoresizingMask = [.width, .height]
+            addSubview(glass)
+            glassView = glass
+        } else {
+            let vfx = NSVisualEffectView(frame: bounds)
+            vfx.material = .hudWindow
+            vfx.blendingMode = .behindWindow
+            vfx.state = .active
+            vfx.autoresizingMask = [.width, .height]
+            addSubview(vfx)
+            fallbackVibrancy = vfx
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    func setEmbeddedWebView(_ webView: NSView) {
+        webView.frame = bounds
+        webView.autoresizingMask = [.width, .height]
+        if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView {
+            glass.contentView = webView
+        } else {
+            addSubview(webView)
+        }
+    }
+
+    func updateAppearance(isDark: Bool) {
+        if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView {
+            glass.tintColor = isDark
+                ? NSColor.black.withAlphaComponent(0.34)
+                : NSColor.white.withAlphaComponent(0.32)
+        }
+    }
+
     override func layout() {
         super.layout()
-        sidebarGlass.frame = bounds
+        glassView?.frame = bounds
+        fallbackVibrancy?.frame = bounds
     }
 }
 
