@@ -117,6 +117,18 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         webView.load(URLRequest(url: conversationURL ?? home))
     }
 
+    func applyModelDefaults() {
+        guard hasLoadedOnce else { return }
+        Task {
+            _ = try? await webView.callAsyncJavaScript(
+                "return await globalThis.miniGemOverlay?.('apply-defaults')",
+                arguments: [:],
+                in: nil,
+                contentWorld: world
+            )
+        }
+    }
+
     func startNewChat(with image: ComposerImage? = nil) {
         stopListening()
         preUploadTask?.cancel()

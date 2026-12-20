@@ -44,6 +44,187 @@
   let cachedThinkingLevel = '';
   let probingThinking = false;
   let busyWithAction = false;
+  let defaultsAppliedForRoute = '';
+  let defaultsInFlight = Promise.resolve();
+
+  const readRefinedPref = (key, fallback) => {
+    try {
+      const raw = localStorage.getItem(`gemini-refined:${key}`);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch (_) {
+      return fallback;
+    }
+  };
+
+  const pickerButton = () => [...document.querySelectorAll('button[aria-label], bard-mode-switcher button')]
+    .find(el => el.getClientRects().length > 0 && (
+      /^Open mode picker\b/i.test(el.getAttribute('aria-label') || '')
+      || Boolean(el.closest('bard-mode-switcher'))
+    )) || null;
+
+  const setPickerExpanded = (btn, open) => {
+    if (!btn) return;
+    if ((btn.getAttribute('aria-expanded') === 'true') !== open) {
+      const key = open ? 'ArrowDown' : 'Escape';
+      const code = open ? 40 : 27;
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, keyCode: code, which: code, bubbles: true }));
+    }
+  };
+
+  const optionLabel = (el) => (el.querySelector('.label')?.textContent || el.textContent || '').trim().replace(/\s+/g, ' ');
+  const visibleRadioOptions = () => [...document.querySelectorAll('[role="menuitemradio"]')]
+    .filter(el => el.getClientRects().length > 0);
+  const visibleModelOptions = () => {
+    const listView = document.querySelector('bard-mode-switcher .periodic-compact-container .list-view-btn');
+    if (listView && listView.getClientRects().length > 0) listView.click();
+    return visibleRadioOptions().filter(el => el.hasAttribute('data-mode-id'));
+  };
+  const matchesModelName = (el, name) => {
+    const wanted = name.toLowerCase();
+    return optionLabel(el).toLowerCase() === wanted ||
+      (el.innerText || '').split('\n').some(line => {
+        const text = line.trim().toLowerCase();
+        return text === wanted || text.replace(/^\d+(?:\.\d+)?\s+/, '') === wanted;
+      });
+  };
+
+  const applySavedModelDefaults = async (force = false) => {
+    const route = isNewChat() ? '__new_chat__' : location.pathname;
+    if (!force && defaultsAppliedForRoute === route) return;
+
+    const desiredModel = isNewChat() ? String(readRefinedPref('model', '') || '').trim() : '';
+    const desiredThinking = String(readRefinedPref('thinking', '') || '').trim();
+    if (!desiredModel && !desiredThinking) {
+      defaultsAppliedForRoute = route;
+      if (force) {
+        cachedThinkingKey = '';
+        pushState(true);
+      }
+      return;
+    }
+
+    const deadline = Date.now() + 12000;
+    const waitHere = async (find) => {
+      while (Date.now() < deadline) {
+        const res = find();
+        if (res) return res;
+        await sleep(80);
+      }
+      return null;
+    };
+
+    let btn = await waitHere(pickerButton);
+    if (!btn) return;
+    if (stopButton()) return;
+
+    probingThinking = true;
+    try {
+      let lastOpenAttempt = 0;
+      const openedModels = await waitHere(() => {
+        const current = pickerButton();
+        if (current && current.getAttribute('aria-expanded') !== 'true' && Date.now() - lastOpenAttempt >= 300) {
+          lastOpenAttempt = Date.now();
+          setPickerExpanded(current, true);
+        }
+        const items = visibleModelOptions();
+        return items.length ? items : null;
+      });
+      if (!openedModels) return;
+
+      if (desiredModel) {
+        const choice = visibleRadioOptions().find(el => el.hasAttribute('data-mode-id') && matchesModelName(el, desiredModel));
+        if (choice && choice.getAttribute('aria-disabled') !== 'true' && !choice.dataset.modeId?.startsWith('upsell_')) {
+          if (choice.getAttribute('aria-checked') !== 'true') {
+            choice.click();
+            btn = await waitHere(pickerButton);
+            if (!btn) return;
+            await waitHere(() => btn.getAttribute('aria-expanded') !== 'true');
+            lastOpenAttempt = 0;
+            await waitHere(() => {
+              const current = pickerButton();
+              if (current && current.getAttribute('aria-expanded') !== 'true' && Date.now() - lastOpenAttempt >= 300) {
+                lastOpenAttempt = Date.now();
+                setPickerExpanded(current, true);
+              }
+              return visibleModelOptions().some(el => el.getAttribute('aria-checked') === 'true' && matchesModelName(el, desiredModel));
+            });
+          }
+        }
+      }
+
+      let detectedLevel = '';
+      const submenuDeadline = Math.min(deadline, Date.now() + 700);
+      let submenu = null;
+      while (Date.now() < submenuDeadline) {
+        submenu = [...document.querySelectorAll('[role="menuitem"]')]
+          .find(el => el.getClientRects().length > 0 && el.getAttribute('value') === 'thinking_level') || null;
+        if (submenu) break;
+        await sleep(70);
+      }
+
+      if (submenu) {
+        let lastSubClick = 0;
+        const levelDeadline = Math.min(deadline, Date.now() + 2500);
+        let levelOptions = null;
+        while (Date.now() < levelDeadline) {
+          if (submenu.getAttribute('aria-expanded') !== 'true' && Date.now() - lastSubClick >= 260) {
+            lastSubClick = Date.now();
+            submenu.click();
+          }
+          const items = visibleRadioOptions().filter(el => !el.hasAttribute('data-mode-id'));
+          if (items.length) {
+            levelOptions = items;
+            break;
+          }
+          await sleep(80);
+        }
+
+        if (levelOptions) {
+          if (desiredThinking) {
+            const target = levelOptions.find(el => optionLabel(el).toLowerCase() === desiredThinking.toLowerCase());
+            if (target && target.getAttribute('aria-disabled') !== 'true') {
+              if (target.getAttribute('aria-checked') !== 'true') {
+                target.click();
+                await waitHere(() => pickerButton()?.getAttribute('aria-expanded') !== 'true');
+              }
+              detectedLevel = optionLabel(target).toLowerCase();
+            }
+          }
+          if (!detectedLevel) {
+            const checked = levelOptions.find(el => el.getAttribute('aria-checked') === 'true');
+            if (checked) detectedLevel = optionLabel(checked).toLowerCase();
+          }
+        }
+      }
+
+      setPickerExpanded(pickerButton(), false);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+      const closeDeadline = Date.now() + 800;
+      while (visibleRadioOptions().length && Date.now() < closeDeadline) {
+        await sleep(25);
+      }
+
+      defaultsAppliedForRoute = route;
+      const baseNow = (pickerButton()?.innerText || pickerButton()?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (baseNow) {
+        cachedThinkingKey = `${location.pathname}::${baseNow}`;
+        cachedThinkingModel = baseNow;
+        cachedThinkingLevel = detectedLevel;
+      }
+      pushState(true);
+    } catch (_) {
+      defaultsAppliedForRoute = route;
+    } finally {
+      probingThinking = false;
+    }
+  };
+
+  const queueSavedModelDefaults = (force = false) => {
+    defaultsInFlight = defaultsInFlight
+      .catch(() => {})
+      .then(() => applySavedModelDefaults(force));
+    return defaultsInFlight;
+  };
 
   const readInlineThinkingLevel = (btn) => {
     const switcher = btn?.closest?.('bard-mode-switcher');
@@ -164,7 +345,16 @@
       return `${base} (${inline})`;
     }
     if (cachedThinkingKey !== key && !probingThinking && !busyWithAction && !attaching && !stopButton()) {
-      setTimeout(() => void probeThinkingLevel(base), 250);
+      const hasSavedDefaults = Boolean(
+        (isNewChat() && String(readRefinedPref('model', '') || '').trim())
+        || String(readRefinedPref('thinking', '') || '').trim()
+      );
+      const route = isNewChat() ? '__new_chat__' : location.pathname;
+      if (hasSavedDefaults && defaultsAppliedForRoute !== route) {
+        setTimeout(() => void queueSavedModelDefaults(false), 120);
+      } else {
+        setTimeout(() => void probeThinkingLevel(base), 250);
+      }
     }
     if (cachedThinkingModel === base && cachedThinkingLevel) {
       return `${base} (${cachedThinkingLevel})`;
@@ -724,6 +914,7 @@
 
   const startObserving = () => {
     pushState(true);
+    setTimeout(() => void queueSavedModelDefaults(false), 200);
     const observer = new MutationObserver(schedulePush);
     if (document.body) {
       observer.observe(document.body, {
@@ -841,6 +1032,10 @@
       pushState(true);
       return '';
     }
+    if (action === 'apply-defaults') {
+      await queueSavedModelDefaults(true);
+      return '';
+    }
     if (action === 'attach') {
       return await attachFile(payload);
     }
@@ -877,6 +1072,12 @@
     if (action === 'send') {
       busyWithAction = true;
       try {
+        // Ensure saved Default model / thinking level have finished applying before sending on a new chat
+        const route = isNewChat() ? '__new_chat__' : location.pathname;
+        if (defaultsAppliedForRoute !== route) {
+          queueSavedModelDefaults(false);
+        }
+        await Promise.race([defaultsInFlight, sleep(3500)]);
         if (probingThinking) await wait(() => !probingThinking, 1500);
         if (signInControl()) return 'sign-in-required';
         const box = await wait(editor, 15000);

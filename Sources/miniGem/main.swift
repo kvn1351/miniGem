@@ -364,6 +364,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             in: nil,
             contentWorld: world
         )
+        if patch["model"] != nil || patch["thinking"] != nil {
+            overlay.engine.applyModelDefaults()
+        }
     }
 
     @objc private func toggleTheme() {
