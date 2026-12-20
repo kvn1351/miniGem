@@ -507,6 +507,21 @@
 
       const isInteractiveRow = child.matches('a, button, [role="listitem"], [role="button"], .conversation, .side-nav-action-button');
       if (isInteractiveRow && cr.height >= 24 && cr.height <= 64) {
+        // If this link/button shares a compact single-row parent with a sibling ⋮ actions button
+        // (e.g., conversation row + positioned overflow menu button), constrain the PARENT row so ⋮ stays inside the pill!
+        const parent = child.parentElement;
+        if (parent && parent !== sidebar && !isInsideOverlay(parent)) {
+          const pr = parent.getBoundingClientRect();
+          const hasSiblingActionBtn = pr.height >= 24 && pr.height <= 64
+            && [...parent.querySelectorAll('button, gem-icon-button, [role="button"]')]
+              .some(b => b !== child && !child.contains(b));
+          if (hasSiblingActionBtn) {
+            parent.setAttribute('data-minigem-sidebar-row', '1');
+            continue;
+          }
+        }
+        // Skip if an ancestor row container is already constrained
+        if (child.parentElement?.closest?.('[data-minigem-sidebar-row="1"]')) continue;
         child.setAttribute('data-minigem-sidebar-row', '1');
         continue;
       }
