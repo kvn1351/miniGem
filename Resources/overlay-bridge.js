@@ -422,33 +422,33 @@
 
     // 2. Otherwise open the 3-dot More menu on this specific reply and click official "Listen"
     const findMoreButton = () => {
-      const footer = modelEl.querySelector('message-actions, .response-container-footer, .buttons-container-v2')
-        || container.querySelector('message-actions, .response-container-footer, .buttons-container-v2')
-        || modelEl;
-
-      const controls = queryAllDeep(footer, 'gem-icon-button, button, [role="button"]')
+      // Collect every clickable control inside this turn outside user-query, code-block, and inline source chips
+      const allControls = queryAllDeep(container, 'gem-icon-button, button, [role="button"]')
         .filter((el) => {
           if (isDisabledControl(el)) return false;
-          // Exclude inner shadow <button> if its host <gem-icon-button> is also present
+          if (el.closest?.('user-query, code-block, .source-inline-chip-container, sources-carousel')) return false;
           const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
+          return r.width >= 14 && r.height >= 14 && r.width <= 96 && r.height <= 96;
         });
 
       const readMeta = (el) => {
         const innerBtn = el.shadowRoot?.querySelector('button');
         const aria = (el.getAttribute('aria-label') || innerBtn?.getAttribute('aria-label') || '').toLowerCase();
+        const hasPopup = (el.getAttribute('aria-haspopup') || innerBtn?.getAttribute('aria-haspopup') || '').toLowerCase();
         const testId = (el.getAttribute('data-test-id') || innerBtn?.getAttribute('data-test-id') || '').toLowerCase();
         const tooltip = (el.getAttribute('mattooltip') || el.getAttribute('title') || innerBtn?.getAttribute('title') || '').toLowerCase();
         const iconEl = el.querySelector('mat-icon') || el.shadowRoot?.querySelector('mat-icon');
         const iconText = (iconEl?.textContent || '').trim().toLowerCase();
         const fontIcon = (iconEl?.getAttribute('fonticon') || '').toLowerCase();
-        return { aria, testId, tooltip, iconText, fontIcon };
+        return { aria, hasPopup, testId, tooltip, iconText, fontIcon };
       };
 
-      const explicit = controls.find((el) => {
+      // Priority A: explicit "more" / menu popup trigger button in this turn
+      const explicit = allControls.find((el) => {
         const m = readMeta(el);
         return m.testId.includes('more')
           || m.aria.includes('more')
+          || m.aria.includes('options')
           || m.tooltip.includes('more')
           || m.iconText === 'more_vert'
           || m.iconText === 'more_horiz'
@@ -457,19 +457,39 @@
       });
       if (explicit) return explicit;
 
-      // Fallback: look specifically inside message-actions / buttons-container-v2 for the last icon button (⋯)
-      const actionBar = modelEl.querySelector('message-actions, .buttons-container-v2, .response-container-footer')
-        || container.querySelector('message-actions, .buttons-container-v2, .response-container-footer');
-      if (actionBar) {
-        const barButtons = queryAllDeep(actionBar, 'gem-icon-button, button, [role="button"]')
-          .filter(el => !isDisabledControl(el) && el.getBoundingClientRect().width > 0);
-        if (barButtons.length) return barButtons[barButtons.length - 1];
+      // Priority B: the button with aria-haspopup="menu" or "true" below the message body
+      const contentEl = modelEl.querySelector('message-content');
+      const contentBottom = contentEl ? contentEl.getBoundingClientRect().bottom : 0;
+      const footerControls = allControls.filter(el => !contentEl || el.getBoundingClientRect().top >= contentBottom - 20);
+
+      const popupTrigger = footerControls.find((el) => {
+        const m = readMeta(el);
+        return m.hasPopup === 'menu' || m.hasPopup === 'true' || m.hasPopup === 'listbox';
+      }) || allControls.find((el) => {
+        const m = readMeta(el);
+        return m.hasPopup === 'menu' || m.hasPopup === 'true';
+      });
+      if (popupTrigger) return popupTrigger;
+
+      // Priority C: the rightmost icon button on the reply's bottom action row (👍 👎 ↻ 📋 ⋯)
+      if (footerControls.length) {
+        let rightmost = footerControls[0];
+        for (const el of footerControls) {
+          if (el.getBoundingClientRect().right >= rightmost.getBoundingClientRect().right) {
+            rightmost = el;
+          }
+        }
+        return rightmost;
       }
-      return null;
+
+      return allControls.length ? allControls[allControls.length - 1] : null;
     };
 
     const moreBtn = await wait(findMoreButton, 4000);
-    if (!moreBtn) return 'Listen menu unavailable for this reply.';
+    if (!moreBtn) {
+      const btnCount = queryAllDeep(container, 'button, gem-icon-button, [role="button"]').length;
+      return `Listen menu unavailable for this reply (controls=${btnCount}).`;
+    }
 
     clickControl(moreBtn);
 
@@ -478,10 +498,13 @@
         ...document.querySelectorAll('.cdk-overlay-pane, [role="menu"], gem-menu, .mat-mdc-menu-panel'),
         ...(() => { try { return [...document.querySelectorAll('[popover]:popover-open')]; } catch (_) { return []; } })(),
       ];
-      for (const root of roots) {
+      const searchIn = roots.length ? roots : [document];
+      for (const root of searchIn) {
         const items = queryAllDeep(root, '[role="menuitem"], gem-menu-item, button, a, .mat-mdc-menu-item');
         for (const item of items) {
-          if (!item.getBoundingClientRect().width || isDisabledControl(item)) continue;
+          if (item === moreBtn || item.closest?.('user-query')) continue;
+          const r = item.getBoundingClientRect();
+          if (!r.width || !r.height || isDisabledControl(item)) continue;
           const clone = item.cloneNode(true);
           clone.querySelectorAll?.('mat-icon, svg, .cdk-visually-hidden').forEach(n => n.remove());
           const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
