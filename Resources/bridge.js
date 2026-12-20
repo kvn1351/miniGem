@@ -23,112 +23,195 @@
   };
   let attaching = false;
 
-  // --- Native macOS Translucent Glass Sidebar ---
+  // --- Native macOS Translucent Glass Sidebar (geometry-driven for all Gemini UI versions) ---
   const sidebarStyle = document.createElement('style');
   sidebarStyle.id = 'minigem-macos-glass-sidebar';
   sidebarStyle.textContent = `
-    /* Transparent shell & sidebar so AppKit NSVisualEffectView / NSGlassEffectView shines through */
+    /* Transparent shell & sidebar so AppKit NSVisualEffectView(.sidebar) shines straight through */
     html,
     body,
-    chat-app,
-    #app-root,
-    bard-sidenav-container,
-    mat-sidenav-container,
-    .mat-drawer-container,
-    bard-sidenav,
-    mat-sidenav,
-    .mat-drawer,
-    .mat-drawer-inner-container,
-    side-navigation-content,
-    side-navigation-v2,
-    .sidenav-with-history-container,
-    .side-nav-container,
-    .overflow-container,
-    bard-sidenav .desktop-controls,
-    bard-sidenav .top-bar,
-    bard-sidenav .bottom-container,
-    bard-sidenav .side-nav-footer,
-    bard-sidenav .side-nav-action-button-container,
-    bard-sidenav .conversations-container,
-    bard-sidenav .gems-list-container,
-    side-navigation-content > div,
-    side-navigation-content .conversations-container,
-    side-navigation-content .gems-list-container,
-    side-navigation-content .bottom-container,
-    side-navigation-content .top-bar {
+    [data-minigem-shell="1"],
+    [data-minigem-sidebar="1"],
+    [data-minigem-glass-clear="1"] {
       background: transparent !important;
       background-color: transparent !important;
-    }
-
-    /* Subtle native macOS sidebar hairline divider & translucent tint */
-    bard-sidenav,
-    mat-sidenav,
-    .mat-drawer {
-      border-right: 1px solid color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 11%, transparent) !important;
       box-shadow: none !important;
     }
 
-    /* Soft macOS-style hover & active pills inside the glass sidebar */
-    bard-sidenav .conversation:hover,
-    bard-sidenav .conversation.selected,
-    bard-sidenav [role="listitem"]:hover,
-    side-navigation-content .conversation:hover,
-    side-navigation-content .conversation.selected,
-    side-navigation-content .side-nav-action-button:hover {
-      background-color: color-mix(in srgb, var(--gem-sys-color--on-surface, #1f1f1f) 9%, transparent) !important;
+    /* Clear macOS red/yellow/green traffic-light buttons cleanly above the Gemini logo */
+    [data-minigem-sidebar="1"] {
+      padding-top: 36px !important;
+      box-sizing: border-box !important;
+      border-right-color: transparent !important;
+    }
+
+    /* Soft macOS-style translucent hover states inside the glass sidebar */
+    [data-minigem-sidebar="1"] a:hover,
+    [data-minigem-sidebar="1"] [role="listitem"]:hover,
+    [data-minigem-sidebar="1"] .conversation:hover {
       backdrop-filter: none !important;
     }
 
-    /* Clear the macOS window traffic-light buttons in the top-left */
-    bard-sidenav side-navigation-content,
-    bard-sidenav .sidenav-with-history-container,
-    side-navigation-v2 {
-      padding-top: 34px !important;
-      box-sizing: border-box !important;
-    }
-
-    /* Keep the main chat canvas cleanly opaque so only the sidebar shows desktop translucency */
-    mat-sidenav-content,
-    .mat-drawer-content,
-    chat-window,
-    main {
-      background-color: var(--gem-sys-color--surface, #ffffff) !important;
-    }
-
-    /* When sidebar is hidden/overlaid on narrow viewports, offset the top-left menu icon past traffic lights */
+    /* When sidebar is collapsed/hidden, offset top-left controls past macOS traffic lights */
     html.minigem-sidebar-hidden top-bar-actions .left-section,
     html.minigem-sidebar-hidden .top-bar-actions .left-section,
     html.minigem-sidebar-hidden bard-mode-switcher,
     html.minigem-sidebar-hidden .mobile-controls {
-      padding-left: 68px !important;
+      padding-left: 72px !important;
     }
   `;
   (document.head || document.documentElement).appendChild(sidebarStyle);
 
-  // Sync sidebar geometry & light/dark theme to Swift for native NSGlassEffectView / NSAppearance
-  const postLayout = () => {
+  const parseRGBA = (str) => {
+    if (!str || str === 'transparent') return null;
+    const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/);
+    if (!m) return null;
+    return {
+      r: Number(m[1]),
+      g: Number(m[2]),
+      b: Number(m[3]),
+      a: m[4] === undefined ? 1 : Number(m[4]),
+    };
+  };
+
+  // Detect the full-height left sidebar container purely by layout geometry (resilient to Gemini DOM changes)
+  const findSidebarElement = () => {
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    if (vh < 200 || vw < 320) return null;
+
+    const sampleYs = [Math.round(vh * 0.25), Math.round(vh * 0.5), Math.round(vh * 0.75)];
+    const hitCounts = new Map();
+
+    for (const y of sampleYs) {
+      const stack = document.elementsFromPoint(24, y);
+      for (const el of stack) {
+        if (el === document.documentElement || el === document.body) continue;
+        const r = el.getBoundingClientRect();
+        if (r.left <= 4 && r.top <= 16 && r.height >= vh * 0.75 && r.width >= 52 && r.width <= Math.min(440, vw * 0.45)) {
+          hitCounts.set(el, (hitCounts.get(el) || 0) + 1);
+        }
+      }
+    }
+
+    // Choose the outermost full-height left sidebar element
+    let best = null;
+    for (const [el, hits] of hitCounts.entries()) {
+      if (hits < 2) continue;
+      if (!best || el.contains(best)) {
+        best = el;
+      }
+    }
+    return best;
+  };
+
+  let lastSurface = null;
+  const detectMainSurfaceColor = (sidebarWidth) => {
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    const probeX = Math.min(vw - 24, Math.max(sidebarWidth + 60, Math.round(vw * 0.6)));
+    const probeY = Math.round(vh * 0.12);
+    const stack = document.elementsFromPoint(probeX, probeY);
+    for (const el of stack) {
+      if (el.hasAttribute('data-minigem-shell') || el.hasAttribute('data-minigem-sidebar')) continue;
+      const bg = parseRGBA(getComputedStyle(el).backgroundColor);
+      if (bg && bg.a >= 0.9) {
+        const chroma = Math.max(bg.r, bg.g, bg.b) - Math.min(bg.r, bg.g, bg.b);
+        if (chroma <= 24) {
+          lastSurface = bg;
+          return bg;
+        }
+      }
+    }
+    // Check CSS custom property --gem-sys-color--surface on body
+    const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+    if (bodyStyle) {
+      const token = bodyStyle.getPropertyValue('--gem-sys-color--surface').trim();
+      if (token) {
+        const probe = document.createElement('div');
+        probe.style.color = token;
+        probe.style.display = 'none';
+        document.body.appendChild(probe);
+        const parsed = parseRGBA(getComputedStyle(probe).color);
+        probe.remove();
+        if (parsed) {
+          lastSurface = parsed;
+          return parsed;
+        }
+      }
+    }
+    return lastSurface;
+  };
+
+  let activeSidebar = null;
+  let lastReportedKey = '';
+
+  const applyGlassSidebar = () => {
     try {
       const handler = window.webkit?.messageHandlers?.miniGemLayout;
-      if (!handler) return;
-      const sidenav = document.querySelector('bard-sidenav, mat-sidenav, side-navigation-content');
-      const rect = sidenav ? sidenav.getBoundingClientRect() : null;
-      const sidebarWidth = rect && rect.width > 4 && rect.right > 4 ? Math.round(Math.max(0, rect.right)) : 0;
+      const sidebar = findSidebarElement();
+
+      if (activeSidebar && activeSidebar !== sidebar) {
+        activeSidebar.removeAttribute('data-minigem-sidebar');
+        document.querySelectorAll('[data-minigem-shell="1"]').forEach(el => el.removeAttribute('data-minigem-shell'));
+        document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
+      }
+      activeSidebar = sidebar;
+
+      let sidebarWidth = 0;
+      if (sidebar) {
+        const rect = sidebar.getBoundingClientRect();
+        sidebarWidth = Math.round(Math.max(0, rect.right));
+        sidebar.setAttribute('data-minigem-sidebar', '1');
+
+        // Make every ancestor shell from sidebar up to <html> transparent
+        let p = sidebar.parentElement;
+        while (p && p !== document.documentElement) {
+          p.setAttribute('data-minigem-shell', '1');
+          p = p.parentElement;
+        }
+
+        // Clear any opaque neutral surface backgrounds inside the sidebar while keeping accent buttons (like Sign in) intact
+        const descendants = sidebar.querySelectorAll('*');
+        for (const el of descendants) {
+          if (el.hasAttribute('data-minigem-glass-clear')) continue;
+          const tag = el.tagName;
+          if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'INPUT' || tag === 'MAT-ICON') continue;
+          const bg = parseRGBA(getComputedStyle(el).backgroundColor);
+          if (!bg || bg.a < 0.65) continue;
+          const chroma = Math.max(bg.r, bg.g, bg.b) - Math.min(bg.r, bg.g, bg.b);
+          // Only clear neutral white/grey/charcoal surfaces (leave blue Sign-in buttons, colored badges, etc. alone)
+          if (chroma <= 22) {
+            el.setAttribute('data-minigem-glass-clear', '1');
+          }
+        }
+      }
+
       document.documentElement.classList.toggle('minigem-sidebar-hidden', sidebarWidth < 20);
 
-      // Detect Gemini's current theme from class or surface luminance
+      const surface = detectMainSurfaceColor(sidebarWidth);
       let isDark = document.body?.classList.contains('dark-theme')
         || document.documentElement.classList.contains('dark-theme')
         || document.body?.getAttribute('data-theme') === 'dark';
-      if (!isDark) {
-        const surfaceEl = document.querySelector('chat-window, mat-sidenav-content, main') || document.body;
-        const bg = surfaceEl ? getComputedStyle(surfaceEl).backgroundColor : '';
-        const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-        if (match) {
-          const lum = 0.299 * Number(match[1]) + 0.587 * Number(match[2]) + 0.114 * Number(match[3]);
-          isDark = lum < 128;
+      if (surface) {
+        const lum = 0.299 * surface.r + 0.587 * surface.g + 0.114 * surface.b;
+        isDark = lum < 128;
+      }
+
+      if (handler) {
+        const payload = {
+          sidebarWidth,
+          isDark,
+          surfaceR: surface ? surface.r / 255 : (isDark ? 0.075 : 1.0),
+          surfaceG: surface ? surface.g / 255 : (isDark ? 0.075 : 1.0),
+          surfaceB: surface ? surface.b / 255 : (isDark ? 0.078 : 1.0),
+        };
+        const key = `${payload.sidebarWidth}|${payload.isDark}|${payload.surfaceR.toFixed(3)}|${payload.surfaceG.toFixed(3)}|${payload.surfaceB.toFixed(3)}`;
+        if (key !== lastReportedKey) {
+          lastReportedKey = key;
+          handler.postMessage(payload);
         }
       }
-      handler.postMessage({ sidebarWidth, isDark });
     } catch (_) {}
   };
 
@@ -137,18 +220,18 @@
     if (layoutTimer) return;
     layoutTimer = requestAnimationFrame(() => {
       layoutTimer = null;
-      postLayout();
+      applyGlassSidebar();
     });
   };
 
   const observeLayout = () => {
-    postLayout();
+    applyGlassSidebar();
     const ro = new ResizeObserver(scheduleLayout);
+    if (document.documentElement) ro.observe(document.documentElement);
     const mo = new MutationObserver(() => {
-      const sidenav = document.querySelector('bard-sidenav, mat-sidenav, side-navigation-content');
-      if (sidenav && !sidenav.dataset.minigemObserved) {
-        sidenav.dataset.minigemObserved = '1';
-        ro.observe(sidenav);
+      if (activeSidebar && !activeSidebar.dataset.minigemRo) {
+        activeSidebar.dataset.minigemRo = '1';
+        ro.observe(activeSidebar);
       }
       scheduleLayout();
     });
@@ -156,10 +239,9 @@
       mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'], childList: true, subtree: true });
     }
     window.addEventListener('resize', scheduleLayout, { passive: true });
-    // Periodic fallback during initial Angular hydration
-    setTimeout(postLayout, 300);
-    setTimeout(postLayout, 1000);
-    setTimeout(postLayout, 2500);
+    setTimeout(applyGlassSidebar, 250);
+    setTimeout(applyGlassSidebar, 900);
+    setTimeout(applyGlassSidebar, 2200);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observeLayout, { once: true });
   else observeLayout();

@@ -41,49 +41,72 @@ struct LiquidGlassBackdrop: NSViewRepresentable {
 // MARK: - Main Window Native Translucent Sidebar Backdrop
 
 final class MainWindowBackdropView: NSView {
-    private let vibrancy = NSVisualEffectView()
-    private var glassSidebar: NSView?
+    private let sidebarGlass = NSVisualEffectView()
+    private let mainPaneBackground = NSView()
+    private let divider = NSView()
     private var sidebarWidth: CGFloat = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
 
-        vibrancy.material = .sidebar
-        vibrancy.blendingMode = .behindWindow
-        vibrancy.state = .followsWindowActiveState
-        vibrancy.autoresizingMask = [.width, .height]
-        vibrancy.frame = bounds
-        addSubview(vibrancy)
+        // True native macOS behind-window translucent sidebar glass
+        sidebarGlass.material = .sidebar
+        sidebarGlass.blendingMode = .behindWindow
+        sidebarGlass.state = .active
+        addSubview(sidebarGlass)
 
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.style = .clear
-            glass.cornerRadius = 0
-            glass.isHidden = true
-            addSubview(glass)
-            glassSidebar = glass
-        }
+        // Opaque chat surface backing the right-hand main canvas so ONLY the sidebar is translucent
+        mainPaneBackground.wantsLayer = true
+        mainPaneBackground.layer?.backgroundColor = NSColor(srgbRed: 0.075, green: 0.075, blue: 0.078, alpha: 1).cgColor
+        addSubview(mainPaneBackground)
+
+        // Subtle macOS hairline separator between translucent sidebar and chat surface
+        divider.wantsLayer = true
+        divider.layer?.backgroundColor = NSColor.separatorColor.cgColor
+        divider.isHidden = true
+        addSubview(divider)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func updateSidebarWidth(_ width: CGFloat) {
-        guard abs(width - sidebarWidth) > 0.5 else { return }
-        sidebarWidth = max(0, width)
-        needsLayout = true
+    func updateLayout(sidebarWidth width: CGFloat, surfaceColor: NSColor?, isDark: Bool) {
+        if let surfaceColor {
+            mainPaneBackground.layer?.backgroundColor = surfaceColor.cgColor
+        } else {
+            mainPaneBackground.layer?.backgroundColor = (
+                isDark
+                    ? NSColor(srgbRed: 0.075, green: 0.075, blue: 0.078, alpha: 1)
+                    : NSColor.white
+            ).cgColor
+        }
+        divider.layer?.backgroundColor = (
+            isDark
+                ? NSColor.white.withAlphaComponent(0.11)
+                : NSColor.black.withAlphaComponent(0.09)
+        ).cgColor
+
+        let clamped = max(0, width)
+        if abs(clamped - sidebarWidth) > 0.5 {
+            sidebarWidth = clamped
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
     }
 
     override func layout() {
         super.layout()
-        vibrancy.frame = bounds
-        if let glassSidebar {
-            if sidebarWidth > 8 {
-                glassSidebar.isHidden = false
-                glassSidebar.frame = NSRect(x: 0, y: 0, width: min(sidebarWidth, bounds.width), height: bounds.height)
-            } else {
-                glassSidebar.isHidden = true
-            }
+        let clampedSidebar = min(max(0, sidebarWidth), bounds.width)
+        if clampedSidebar > 8 {
+            sidebarGlass.isHidden = false
+            sidebarGlass.frame = NSRect(x: 0, y: 0, width: clampedSidebar, height: bounds.height)
+            mainPaneBackground.frame = NSRect(x: clampedSidebar, y: 0, width: bounds.width - clampedSidebar, height: bounds.height)
+            divider.isHidden = false
+            divider.frame = NSRect(x: clampedSidebar - 0.5, y: 0, width: 1, height: bounds.height)
+        } else {
+            sidebarGlass.isHidden = true
+            mainPaneBackground.frame = bounds
+            divider.isHidden = true
         }
     }
 }

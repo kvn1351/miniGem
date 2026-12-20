@@ -40,8 +40,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
-        // Transparent WebView background lets native macOS translucent glass shine through Gemini's sidebar
+        web.isInspectable = true
+        // Transparent WebView + underPageBackgroundColor lets native macOS translucent glass shine through Gemini's sidebar
         web.setValue(false, forKey: "drawsBackground")
+        web.underPageBackgroundColor = .clear
 
         window.delegate = self
         window.title = "miniGem"
@@ -290,7 +292,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         guard message.name == "miniGemLayout", let dict = message.body as? [String: Any] else { return }
         let width = (dict["sidebarWidth"] as? NSNumber)?.doubleValue ?? 0
         let isDark = dict["isDark"] as? Bool ?? false
-        backdrop.updateSidebarWidth(CGFloat(width))
+        let surfaceColor: NSColor?
+        if let r = (dict["surfaceR"] as? NSNumber)?.doubleValue,
+           let g = (dict["surfaceG"] as? NSNumber)?.doubleValue,
+           let b = (dict["surfaceB"] as? NSNumber)?.doubleValue {
+            surfaceColor = NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1)
+        } else {
+            surfaceColor = nil
+        }
+        backdrop.updateLayout(sidebarWidth: CGFloat(width), surfaceColor: surfaceColor, isDark: isDark)
         let desired: NSAppearance.Name = isDark ? .darkAqua : .aqua
         if window.appearance?.name != desired {
             window.appearance = NSAppearance(named: desired)
@@ -299,17 +309,39 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     // MARK: - WKNavigationDelegate
 
+    private func isAllowedInternalHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "gemini.google.com"
+            || h == "accounts.youtube.com"
+            || h == "myaccount.google.com"
+            || h == "gds.google.com"
+            || h == "ogs.google.com"
+            || h == "apis.google.com"
+            || h == "ssl.gstatic.com" {
+            return true
+        }
+        if h.hasPrefix("accounts.google.") || h.hasPrefix("consent.google.") {
+            return true
+        }
+        return false
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let host = webView.url?.host
         // If user just finished Google Sign-In and returned to gemini.google.com, refresh the overlay session too!
-        if host == home.host && lastLoadedHost == "accounts.google.com" {
+        if host == home.host && lastLoadedHost != nil && lastLoadedHost != home.host {
             overlay.engine.reloadSession()
         }
         lastLoadedHost = host
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code != NSURLErrorCancelled { alert(error.localizedDescription) }
+        let nsError = error as NSError
+        // Ignore benign cancellations and WebKit policy-change interrupts (code 102)
+        if nsError.code == NSURLErrorCancelled || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
+            return
+        }
+        alert(error.localizedDescription)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -317,14 +349,40 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard action.targetFrame?.isMainFrame != false, let url = action.request.url else { decisionHandler(.allow); return }
-        let googleInterstitial = url.host == "www.google.com" && url.path.hasPrefix("/sorry/")
-        if url.scheme == "https", googleInterstitial || ["gemini.google.com", "accounts.google.com", "consent.google.com"].contains(url.host) {
-            if action.targetFrame == nil { web.load(action.request); decisionHandler(.cancel) } else { decisionHandler(.allow) }
+        guard action.targetFrame?.isMainFrame != false, let url = action.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let host = url.host ?? ""
+        let isGoogleFlow = isAllowedInternalHost(host)
+            || (host.hasPrefix("www.google.") && (url.path.hasPrefix("/sorry/") || url.path.hasPrefix("/accounts/") || url.path.hasPrefix("/signin")))
+
+        // Allow Google/Gemini/Auth hosts and programmatic sign-in redirects (e.g., regional accounts or SSO)
+        if url.scheme == "https", (isGoogleFlow || action.navigationType != .linkActivated) {
+            if action.targetFrame == nil {
+                web.load(action.request)
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(.allow)
+            }
         } else {
-            if ["http", "https"].contains(url.scheme), action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
+            if ["http", "https"].contains(url.scheme), action.navigationType == .linkActivated {
+                NSWorkspace.shared.open(url)
+            }
             decisionHandler(.cancel)
         }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            let host = url.host ?? ""
+            if url.scheme == "https", isAllowedInternalHost(host) {
+                webView.load(navigationAction.request)
+            } else if ["http", "https"].contains(url.scheme) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        return nil
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {

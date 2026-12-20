@@ -6,7 +6,7 @@
 
   const isNewChat = () => /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(location.pathname);
   const editor = () => document.querySelector(
-    'rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], [aria-label="Enter a prompt for Gemini"]'
+    'rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], [aria-label="Enter a prompt for Gemini"], [aria-label*="Ask Gemini" i][contenteditable="true"], div[role="textbox"][contenteditable="true"]'
   );
   const previews = () => [...document.querySelectorAll('uploader-file-preview')];
   const imageInput = () =>
