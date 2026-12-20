@@ -68,6 +68,33 @@
       transform: translateY(38px) !important;
     }
 
+    /* Liquid Glass styling for Gemini's Settings menu, More popover (Videos/Labs), and overlay menus */
+    [data-minigem-glass-popover="1"],
+    .cdk-overlay-pane gem-menu[role="menu"],
+    .cdk-overlay-pane .mat-mdc-menu-panel,
+    .cdk-overlay-pane [role="menu"],
+    .cdk-overlay-pane .desktop-settings-menu,
+    #gemini-defaults-dialog {
+      background: var(--minigem-popover-bg, rgba(255, 255, 255, 0.66)) !important;
+      background-color: var(--minigem-popover-bg, rgba(255, 255, 255, 0.66)) !important;
+      backdrop-filter: blur(24px) saturate(185%) !important;
+      -webkit-backdrop-filter: blur(24px) saturate(185%) !important;
+      box-shadow: var(--minigem-popover-shadow, 0 12px 36px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.55)) !important;
+      border-color: transparent !important;
+    }
+    [data-minigem-popover-inner="1"],
+    .cdk-overlay-pane .mat-mdc-menu-content,
+    .cdk-overlay-pane .mat-mdc-menu-panel > div,
+    .cdk-overlay-pane gem-menu > div {
+      background: transparent !important;
+      background-color: transparent !important;
+    }
+    #gemini-defaults-dialog::backdrop {
+      background: rgba(0, 0, 0, 0.24) !important;
+      backdrop-filter: blur(4px) !important;
+      -webkit-backdrop-filter: blur(4px) !important;
+    }
+
     /* Static top nav (New chat, Library, Images, Scheduled, Customise, More) + ONE unified scrollable area for Notebooks + All */
     [data-minigem-static-host="1"] {
       display: flex !important;
@@ -481,6 +508,16 @@
     root.style.setProperty('--minigem-divider-color', isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.09)');
     root.style.setProperty('--minigem-scrollbar-thumb', isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(0, 0, 0, 0.42)');
     root.style.setProperty('--minigem-scrollbar-thumb-hover', isDark ? 'rgba(255, 255, 255, 0.54)' : 'rgba(0, 0, 0, 0.60)');
+    root.style.setProperty(
+      '--minigem-popover-bg',
+      isDark ? 'rgba(30, 31, 34, 0.68)' : 'rgba(255, 255, 255, 0.66)'
+    );
+    root.style.setProperty(
+      '--minigem-popover-shadow',
+      isDark
+        ? '0 14px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.20), inset 0 0 0 1px rgba(255, 255, 255, 0.13)'
+        : '0 12px 36px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.55)'
+    );
     if (isDark !== lastReportedDark) {
       lastReportedDark = isDark;
       window.webkit?.messageHandlers?.miniGemLayout?.postMessage({ isDark });
@@ -778,12 +815,78 @@
     } catch (_) {}
   };
 
+  const glassMenusAllowed = () => {
+    try {
+      const master = localStorage.getItem('gemini-refined:glassEffects');
+      const menus = localStorage.getItem('gemini-refined:liquidGlassMenus');
+      if (master === 'false' || menus === 'false') return false;
+    } catch (_) {}
+    return true;
+  };
+
+  const applyGlassPopovers = () => {
+    if (!glassMenusAllowed()) {
+      document.querySelectorAll('[data-minigem-glass-popover="1"]').forEach(el => el.removeAttribute('data-minigem-glass-popover'));
+      document.querySelectorAll('[data-minigem-popover-inner="1"]').forEach(el => el.removeAttribute('data-minigem-popover-inner'));
+      return;
+    }
+
+    const candidates = new Set();
+    // Angular CDK overlay panes (More menu, Settings menu, model picker, overflow menus, dialogs)
+    document.querySelectorAll('.cdk-overlay-pane').forEach((pane) => {
+      if (pane.classList.contains('mat-mdc-tooltip-panel') || pane.querySelector('mat-tooltip-component')) return;
+      const r = pane.getBoundingClientRect();
+      if (r.width < 80 || r.height < 40 || r.width > 760) return;
+      // Find the visible card/surface inside the pane (often a child with background or border-radius)
+      let surface = pane.querySelector('gem-menu, .mat-mdc-menu-panel, .mat-mdc-dialog-surface, .mdc-dialog__surface, [role="menu"], [role="dialog"], .desktop-settings-menu');
+      if (!surface) {
+        const descendants = [pane, ...pane.querySelectorAll('*')];
+        for (const el of descendants) {
+          const cs = getComputedStyle(el);
+          const bg = parseRGBA(cs.backgroundColor);
+          const br = parseFloat(cs.borderTopLeftRadius || '0');
+          const er = el.getBoundingClientRect();
+          if (bg && bg.a >= 0.65 && er.width >= 80 && er.height >= 40 && (br >= 8 || el === pane.firstElementChild)) {
+            surface = el;
+            break;
+          }
+        }
+      }
+      if (surface) candidates.add(surface);
+    });
+
+    // Native HTML Popover API overlays (used by newer Gemini More / Settings popovers)
+    try {
+      document.querySelectorAll('[popover]:popover-open').forEach((pop) => {
+        const r = pop.getBoundingClientRect();
+        if (r.width >= 80 && r.height >= 40 && r.width <= 760) candidates.add(pop);
+      });
+    } catch (_) {}
+
+    for (const surface of candidates) {
+      surface.setAttribute('data-minigem-glass-popover', '1');
+      // Clear opaque neutral wrapper backgrounds inside the popover so Liquid Glass shines through cleanly
+      for (const child of surface.querySelectorAll('*')) {
+        if (child.hasAttribute('data-minigem-popover-inner')) continue;
+        const tag = child.tagName;
+        if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'INPUT' || tag === 'MAT-ICON' || tag === 'BUTTON' || tag === 'A') continue;
+        const bg = parseRGBA(getComputedStyle(child).backgroundColor);
+        if (!bg || bg.a < 0.75) continue;
+        const chroma = Math.max(bg.r, bg.g, bg.b) - Math.min(bg.r, bg.g, bg.b);
+        if (chroma <= 22) {
+          child.setAttribute('data-minigem-popover-inner', '1');
+        }
+      }
+    }
+  };
+
   let layoutTimer = null;
   const scheduleLayout = () => {
     if (layoutTimer) return;
     layoutTimer = requestAnimationFrame(() => {
       layoutTimer = null;
       applyGlassSidebar();
+      applyGlassPopovers();
     });
   };
 
@@ -803,6 +906,18 @@
     };
     attachSidebarObservers();
 
+    // Watch Angular CDK overlay container & popovers directly (zero chat-scroll overhead)
+    let overlayObserved = false;
+    const attachOverlayObserver = () => {
+      if (overlayObserved) return;
+      const overlayContainer = document.querySelector('.cdk-overlay-container');
+      if (!overlayContainer) return;
+      overlayObserved = true;
+      const overlayMo = new MutationObserver(() => requestAnimationFrame(applyGlassPopovers));
+      overlayMo.observe(overlayContainer, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-visible', 'class', 'style'] });
+    };
+    attachOverlayObserver();
+
     // Observe only theme attribute changes on <html> and <body> (never subtree chat scroll mutations)
     const themeMo = new MutationObserver(() => {
       cachedTheme = null;
@@ -811,7 +926,18 @@
     });
     const attrOpts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] };
     themeMo.observe(document.documentElement, attrOpts);
-    if (document.body) themeMo.observe(document.body, attrOpts);
+    if (document.body) {
+      themeMo.observe(document.body, attrOpts);
+      // Direct child additions catch .cdk-overlay-container mount or [popover] / <dialog> opening
+      const bodyChildMo = new MutationObserver(() => {
+        attachOverlayObserver();
+        requestAnimationFrame(applyGlassPopovers);
+      });
+      bodyChildMo.observe(document.body, { childList: true });
+    }
+
+    // Native HTML Popover API toggle events
+    document.addEventListener('toggle', () => requestAnimationFrame(applyGlassPopovers), true);
 
     window.addEventListener('resize', scheduleLayout, { passive: true });
     window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener('change', () => {
@@ -840,13 +966,18 @@
       setTimeout(() => {
         applyGlassSidebar();
         attachSidebarObservers();
+        attachOverlayObserver();
+        applyGlassPopovers();
       }, 60);
-      setTimeout(applyGlassSidebar, 320);
+      setTimeout(() => {
+        applyGlassSidebar();
+        applyGlassPopovers();
+      }, 320);
     }, true);
 
-    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); }, 300);
-    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); }, 1000);
-    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); }, 2500);
+    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 300);
+    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 1000);
+    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 2500);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observeLayout, { once: true });
   else observeLayout();
