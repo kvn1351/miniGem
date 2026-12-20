@@ -183,9 +183,19 @@ final class QuickOverlayController: ObservableObject {
         host.translatesAutoresizingMaskIntoConstraints = true
         host.autoresizingMask = [.width, .height]
         host.frame = initialBounds
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        host.layer?.cornerRadius = 26
+        host.layer?.cornerCurve = .continuous
+        host.layer?.masksToBounds = true
 
         let dropContainer = ImageDropContainerView(frame: initialBounds)
         dropContainer.autoresizingMask = [.width, .height]
+        dropContainer.wantsLayer = true
+        dropContainer.layer?.backgroundColor = NSColor.clear.cgColor
+        dropContainer.layer?.cornerRadius = 26
+        dropContainer.layer?.cornerCurve = .continuous
+        dropContainer.layer?.masksToBounds = true
         dropContainer.addSubview(host)
         dropContainer.onDragStateChanged = { [weak self] active in
             self?.isDraggingImage = active
@@ -201,6 +211,11 @@ final class QuickOverlayController: ObservableObject {
             let glass = NSGlassEffectView(frame: initialBounds)
             glass.style = .regular
             glass.cornerRadius = 26
+            glass.wantsLayer = true
+            glass.layer?.backgroundColor = NSColor.clear.cgColor
+            glass.layer?.cornerRadius = 26
+            glass.layer?.cornerCurve = .continuous
+            glass.layer?.masksToBounds = true
             glass.contentView = dropContainer
             panel.contentView = glass
         } else {
@@ -211,6 +226,7 @@ final class QuickOverlayController: ObservableObject {
             vfx.state = .active
             vfx.wantsLayer = true
             vfx.layer?.cornerRadius = 26
+            vfx.layer?.cornerCurve = .continuous
             vfx.layer?.masksToBounds = true
             vfx.addSubview(dropContainer)
             panel.contentView = vfx

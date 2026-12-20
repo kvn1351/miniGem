@@ -61,6 +61,8 @@ struct QuickOverlayView: View {
         return height
     }
 
+    private static let geminiAccent = Color(red: 0.34, green: 0.56, blue: 1.0)
+
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
@@ -98,10 +100,10 @@ struct QuickOverlayView: View {
             if isDraggingImage {
                 ZStack {
                     RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12))
+                        .fill(Self.geminiAccent.opacity(colorScheme == .dark ? 0.18 : 0.12))
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
                         .strokeBorder(
-                            Color.accentColor.opacity(0.85),
+                            Self.geminiAccent.opacity(0.85),
                             style: StrokeStyle(lineWidth: 2, dash: [7, 5])
                         )
                         .padding(4)
@@ -121,6 +123,8 @@ struct QuickOverlayView: View {
                 .transition(.opacity)
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .tint(Self.geminiAccent)
         .animation(.easeOut(duration: 0.15), value: isDraggingImage)
         .onAppear {
             onHeightChange(targetHeight)
@@ -266,11 +270,20 @@ struct QuickOverlayView: View {
                 .padding(.vertical, 9)
                 .background(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14))
+                        .fill(
+                            colorScheme == .dark
+                                ? Color.white.opacity(0.12)
+                                : Color.white.opacity(0.58)
+                        )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
+                        .strokeBorder(
+                            colorScheme == .dark
+                                ? Color.white.opacity(0.16)
+                                : Color.black.opacity(0.08),
+                            lineWidth: 0.75
+                        )
                 )
             }
         } else {
@@ -504,13 +517,17 @@ struct QuickOverlayView: View {
                         Circle()
                             .fill(
                                 canSend
-                                    ? AnyShapeStyle(Color.accentColor)
-                                    : AnyShapeStyle(Color.primary.opacity(0.08))
+                                    ? (colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.84))
+                                    : Color.primary.opacity(0.08)
                             )
                             .frame(width: 34, height: 34)
                         Image(systemName: "arrow.up")
                             .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.6))
+                            .foregroundStyle(
+                                canSend
+                                    ? (colorScheme == .dark ? Color.black : Color.white)
+                                    : Color.secondary.opacity(0.6)
+                            )
                     }
                 }
                 .buttonStyle(.plain)
@@ -529,6 +546,8 @@ private struct HeaderPillButton: View {
     let systemImage: String
     let helpText: String
     let action: () -> Void
+
+    private static let geminiAccent = Color(red: 0.34, green: 0.56, blue: 1.0)
 
     var body: some View {
         Button(action: action) {
@@ -550,6 +569,8 @@ private struct HeaderPillButton: View {
 
 private struct ThinkingShimmerRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let geminiAccent = Color(red: 0.34, green: 0.56, blue: 1.0)
 
     var body: some View {
         TimelineView(.animation(paused: reduceMotion)) { timeline in

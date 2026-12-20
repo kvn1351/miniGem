@@ -18,7 +18,7 @@ struct MarkdownThreadView: View {
                 case .quote(let text):
                     HStack(alignment: .top, spacing: 8) {
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.accentColor.opacity(0.65))
+                            .fill(Color(red: 0.34, green: 0.56, blue: 1.0).opacity(0.65))
                             .frame(width: 3)
                         inlineText(text)
                             .font(.system(size: 13.5))
