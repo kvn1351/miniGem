@@ -155,12 +155,10 @@
       max-width: 100% !important;
       box-sizing: border-box !important;
     }
-    /* Keep inset sidebar buttons/rows cleanly inside symmetric left & right margins */
-    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-row="1"] {
-      width: auto !important;
+    /* Keep inset sidebar buttons/rows cleanly inside symmetric 12px left & right margins at ALL sidebar widths */
+    [data-minigem-sidebar="1"] [data-minigem-sidebar-row="1"] {
       min-width: 0 !important;
-      max-width: calc(100% - 20px) !important;
-      margin-right: 10px !important;
+      max-width: calc(var(--minigem-live-sidebar-w, 280px) - 24px) !important;
       box-sizing: border-box !important;
     }
     [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-inset="1"] {
@@ -401,6 +399,7 @@
         savedSidebarWidth = w;
         // Pure CSS-variable update inside WebKit's own frame—zero AppKit IPC, zero forced reflow, zero tearing
         document.documentElement.style.setProperty('--minigem-sidebar-width', `${w}px`);
+        document.documentElement.style.setProperty('--minigem-live-sidebar-w', `${w}px`);
         resizerEl.style.left = `${w}px`;
       };
 
@@ -418,6 +417,7 @@
         }
         savedSidebarWidth = pendingW;
         document.documentElement.style.setProperty('--minigem-sidebar-width', `${pendingW}px`);
+        document.documentElement.style.setProperty('--minigem-live-sidebar-w', `${pendingW}px`);
         resizerEl.style.left = `${pendingW}px`;
 
         isResizingSidebar = false;
@@ -813,6 +813,10 @@
 
         const rect = sidebar.getBoundingClientRect();
         sidebarWidth = Math.round(Math.max(0, rect.right));
+        if (sidebarWidth >= 140) {
+          document.documentElement.style.setProperty('--minigem-live-sidebar-w', `${sidebarWidth}px`);
+          tagSidebarFluidChildren(sidebar);
+        }
 
         // Identify the right-hand main chat pane so it paints its own opaque surface in CSS
         const mainPane = (activeMainPane && activeMainPane.isConnected)
