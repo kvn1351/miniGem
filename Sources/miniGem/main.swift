@@ -17,7 +17,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private var themeMenuItem: NSMenuItem?
     private var isDarkMode: Bool = true
     private var hasExplicitThemeOverride = false
-    private var lastSidebarWidth: CGFloat = 0
 
     override init() {
         window = NSWindow(
@@ -239,7 +238,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         overlay.applyAppearance(isDark: isDark)
         updateThemeButtonIcon()
         if pushToWeb {
-            backdrop.updateLayout(sidebarWidth: lastSidebarWidth, surfaceColor: nil, isDark: isDark)
             Task {
                 _ = try? await web.callAsyncJavaScript(
                     "return await globalThis.miniGem('set-theme', value)",
@@ -386,32 +384,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             return
         }
         guard message.name == "miniGemLayout", let dict = message.body as? [String: Any] else { return }
-        let width = (dict["sidebarWidth"] as? NSNumber)?.doubleValue ?? 0
-        lastSidebarWidth = CGFloat(width)
-        if dict["fastResize"] as? Bool == true {
-            backdrop.updateSidebarWidthFast(lastSidebarWidth)
-            return
-        }
         let reportedDark = dict["isDark"] as? Bool ?? false
-
-        let effectiveDark = hasExplicitThemeOverride ? isDarkMode : reportedDark
-        let surfaceColor: NSColor?
-        if let r = (dict["surfaceR"] as? NSNumber)?.doubleValue,
-           let g = (dict["surfaceG"] as? NSNumber)?.doubleValue,
-           let b = (dict["surfaceB"] as? NSNumber)?.doubleValue {
-            let lum = 0.299 * r + 0.587 * g + 0.114 * b
-            // Use Gemini's reported surface color when it matches our active light/dark mode
-            if (lum < 0.5) == effectiveDark {
-                surfaceColor = NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1)
-            } else {
-                surfaceColor = nil
-            }
-        } else {
-            surfaceColor = nil
-        }
-        backdrop.updateLayout(sidebarWidth: lastSidebarWidth, surfaceColor: surfaceColor, isDark: effectiveDark)
-        if !hasExplicitThemeOverride && isDarkMode != effectiveDark {
-            applyAppAppearance(isDark: effectiveDark, pushToWeb: false)
+        if !hasExplicitThemeOverride && isDarkMode != reportedDark {
+            applyAppAppearance(isDark: reportedDark, pushToWeb: false)
         }
     }
 
