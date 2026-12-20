@@ -225,27 +225,33 @@
   };
 
   const extractUserText = (userEl) => {
-    // Prefer explicit visible query text lines (avoids Gemini's hidden "You said" a11y heading)
+    // Gemini renders visible text with aria-hidden="true" alongside a .cdk-visually-hidden "You said ..." heading
+    // so screen readers don't read it twice. Only strip visually-hidden a11y nodes and icons—never [aria-hidden="true"].
     const lineNodes = [...userEl.querySelectorAll('.query-text-line')]
-      .filter(el => !el.closest('.cdk-visually-hidden, .sr-only, [aria-hidden="true"]'));
+      .filter(el => !el.closest('.cdk-visually-hidden, .sr-only, .visually-hidden'));
     if (lineNodes.length) {
-      const joined = lineNodes.map(n => (n.innerText || n.textContent || '').trim()).filter(Boolean).join('\n').trim();
+      const joined = lineNodes
+        .map(n => (n.textContent || '').replace(/\u00a0/g, ' ').trim())
+        .filter(Boolean)
+        .join('\n')
+        .trim();
       if (joined) return joined;
     }
 
     const source = userEl.querySelector('.query-text') || userEl;
     const clone = source.cloneNode(true);
     clone.querySelectorAll(
-      '.cdk-visually-hidden, .sr-only, .visually-hidden, [aria-hidden="true"], button, mat-icon, .luminous-toggle-container, uploader-file-preview, user-query-file-preview'
+      '.cdk-visually-hidden, .sr-only, .visually-hidden, mat-icon, svg, .luminous-toggle-container, uploader-file-preview, user-query-file-preview'
     ).forEach(el => el.remove());
-    let text = (clone.textContent || '').replace(/\r\n/g, '\n').trim();
-    text = text.replace(/^you said\s*:?\s*/i, '').trim();
+    let text = (clone.textContent || '').replace(/\r\n/g, '\n').replace(/\u00a0/g, ' ').trim();
 
-    // Guard against Gemini duplicating a hidden "You said <prompt>" header followed by "<prompt>"
-    const paragraphs = text.split(/\n{2,}/).map(p => p.trim()).filter(Boolean);
-    if (paragraphs.length === 2 && paragraphs[0] === paragraphs[1]) {
-      return paragraphs[1];
+    // Strip any leftover "You said" prefix or duplicate "You said X\n\nX" pair
+    const parts = text.split(/\n+/).map(p => p.trim()).filter(Boolean);
+    if (parts.length >= 2 && /^you said\b/i.test(parts[0])) {
+      const rest = parts.slice(1).join('\n').trim();
+      if (rest) return rest;
     }
+    text = text.replace(/^you said\s*:?\s*/i, '').trim();
     return text;
   };
 

@@ -68,6 +68,7 @@ final class QuickOverlayController: ObservableObject {
 
     @Published var draftText = ""
     @Published private var focusTrigger = 0
+    @Published private var composerID = UUID()
 
     var onOpenInMainWindow: ((URL?) -> Void)?
     var onRequestSignIn: (() -> Void)?
@@ -196,11 +197,22 @@ final class QuickOverlayController: ObservableObject {
         if speech.isListening {
             speech.stop()
         }
-        let text = draftText
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || engine.pendingImage != nil else { return }
+        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || engine.pendingImage != nil else { return }
+
+        // Clear immediately and reset field editor so macOS NSTextField never leaves the submitted text selected
         draftText = ""
+        if let editor = panel.firstResponder as? NSText {
+            editor.string = ""
+        }
+        composerID = UUID()
         engine.send(prompt: text)
-        focusTrigger += 1
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.draftText = ""
+            self.focusTrigger += 1
+        }
     }
 
     func openCurrentThreadInMain() {
@@ -280,6 +292,7 @@ final class QuickOverlayController: ObservableObject {
     }
 
     fileprivate var currentFocusTrigger: Int { focusTrigger }
+    fileprivate var currentComposerID: UUID { composerID }
 }
 
 private struct QuickOverlayHostView: View {
@@ -291,6 +304,7 @@ private struct QuickOverlayHostView: View {
             speech: controller.speech,
             draftText: $controller.draftText,
             focusTrigger: controller.currentFocusTrigger,
+            composerID: controller.currentComposerID,
             onSubmit: { controller.submit() },
             onNewChat: { controller.startNewChat() },
             onOpenInMain: { controller.openCurrentThreadInMain() },

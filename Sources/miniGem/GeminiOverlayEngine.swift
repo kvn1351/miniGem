@@ -39,6 +39,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     private var sendTask: Task<Void, Never>?
     private var queuedPreUploadImage: ComposerImage?
     private var pendingUserThumbnails: [Int: Data] = [:]
+    private var pendingUserTexts: [Int: String] = [:]
     private var optimisticTurnCount = 0
     private var optimisticUserTurn: OverlayMessage?
     private var awaitingFirstStreamResponse = false
@@ -106,6 +107,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         errorBanner = nil
         messages = []
         pendingUserThumbnails = [:]
+        pendingUserTexts = [:]
         optimisticTurnCount = 0
         optimisticUserTurn = nil
         awaitingFirstStreamResponse = false
@@ -149,6 +151,9 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         errorBanner = nil
 
         let userIndex = messages.filter { $0.role == .user }.count
+        if !text.isEmpty {
+            pendingUserTexts[userIndex] = text
+        }
         if let imageData = imageToSend?.data {
             pendingUserThumbnails[userIndex] = imageData
         }
@@ -321,11 +326,14 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             self.conversationURL = url
         }
 
-        // Attach local screenshot thumbnails onto matching user turns
+        // Attach local screenshot thumbnails & fallback prompt text onto matching user turns
         var userCounter = 0
         var enriched = domTurns.map { msg -> OverlayMessage in
             var copy = msg
             if copy.role == .user {
+                if copy.text.isEmpty, let savedText = pendingUserTexts[userCounter] {
+                    copy.text = savedText
+                }
                 if let thumb = pendingUserThumbnails[userCounter] {
                     copy.imageData = thumb
                 }

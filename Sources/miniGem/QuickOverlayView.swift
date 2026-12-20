@@ -21,6 +21,7 @@ struct QuickOverlayView: View {
     @Binding var draftText: String
 
     let focusTrigger: Int
+    let composerID: UUID
     let onSubmit: () -> Void
     let onNewChat: () -> Void
     let onOpenInMain: () -> Void
@@ -389,6 +390,7 @@ struct QuickOverlayView: View {
                 text: $draftText,
                 axis: .vertical
             )
+            .id(composerID)
             .textFieldStyle(.plain)
             .font(.system(size: 15, weight: .regular))
             .lineLimit(1...4)

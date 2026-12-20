@@ -15,6 +15,7 @@ final class SpeechInputController: ObservableObject {
     private var recognitionTask: SFSpeechRecognitionTask?
     private let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var prefixText = ""
+    private var sessionToken = UUID()
 
     func toggle(currentText: String) {
         if isListening {
@@ -85,12 +86,14 @@ final class SpeechInputController: ObservableObject {
 
         audioEngine = engine
         recognitionRequest = request
+        let token = UUID()
+        sessionToken = token
         isListening = true
         audioLevel = 0.08
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.isListening, self.sessionToken == token else { return }
                 if let result {
                     let spoken = result.bestTranscription.formattedString
                     let combined: String
@@ -106,7 +109,7 @@ final class SpeechInputController: ObservableObject {
                         self.stop()
                     }
                 }
-                if let error, self.isListening {
+                if let error, self.isListening, self.sessionToken == token {
                     let nsError = error as NSError
                     // Ignore benign cancellation errors when user stops manually
                     if nsError.code != 216 && nsError.code != 1110 {
@@ -119,6 +122,7 @@ final class SpeechInputController: ObservableObject {
     }
 
     func stop() {
+        sessionToken = UUID()
         if let engine = audioEngine {
             if engine.isRunning {
                 engine.stop()
