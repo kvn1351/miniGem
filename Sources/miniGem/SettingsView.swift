@@ -131,7 +131,7 @@ struct SettingsView: View {
 
                 LabeledContent("Response width") {
                     HStack(spacing: 10) {
-                        Slider(value: $store.responseWidth, in: 40...100, step: 1)
+                        Slider(value: $store.responseWidth, in: 40...100)
                             .frame(width: 170)
                         Text("\(Int(store.responseWidth.rounded()))%")
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
