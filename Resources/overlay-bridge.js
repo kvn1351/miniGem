@@ -3,6 +3,8 @@
 // that can be opened seamlessly in the main Gemini Refined window.
 (() => {
   if (location.origin !== 'https://gemini.google.com') return;
+  if (globalThis.__miniGemOverlayInstalled) return;
+  globalThis.__miniGemOverlayInstalled = true;
 
   const isNewChat = () => /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(location.pathname);
   const editor = () => document.querySelector(
@@ -102,7 +104,7 @@
 
   const applySavedModelDefaults = async (force = false) => {
     const route = isNewChat() ? '__new_chat__' : location.pathname;
-    if (!force && defaultsAppliedForRoute === route) return;
+    if (!force && (!isNewChat() || defaultsAppliedForRoute === route)) return;
 
     const { model: desiredModel, thinking: desiredThinking } = desiredOverlayPrefs();
     if (!desiredModel && !desiredThinking) {
@@ -125,7 +127,10 @@
     };
 
     let btn = await waitHere(pickerButton);
-    if (!btn) return;
+    if (!btn) {
+      defaultsAppliedForRoute = route;
+      return;
+    }
     if (stopButton()) return;
 
     probingThinking = true;
@@ -140,7 +145,10 @@
         const items = visibleModelOptions();
         return items.length ? items : null;
       });
-      if (!openedModels) return;
+      if (!openedModels) {
+        defaultsAppliedForRoute = route;
+        return;
+      }
 
       if (desiredModel) {
         const choice = visibleRadioOptions().find(el => el.hasAttribute('data-mode-id') && matchesModelName(el, desiredModel));
@@ -359,7 +367,7 @@
       const desired = desiredOverlayPrefs();
       const hasSavedDefaults = Boolean(desired.model || desired.thinking);
       const route = isNewChat() ? '__new_chat__' : location.pathname;
-      if (hasSavedDefaults && defaultsAppliedForRoute !== route) {
+      if (isNewChat() && hasSavedDefaults && defaultsAppliedForRoute !== route) {
         setTimeout(() => void queueSavedModelDefaults(false), 120);
       } else {
         setTimeout(() => void probeThinkingLevel(base), 250);
@@ -384,6 +392,37 @@
 
   // --- Clean DOM -> Markdown Serializer for Gemini model-response ---
   const escapeInline = (s) => s.replace(/\u00a0/g, ' ');
+
+  const longestBacktickRun = (str) => {
+    let max = 0;
+    const matches = str.match(/`+/g);
+    if (matches) {
+      for (const m of matches) if (m.length > max) max = m.length;
+    }
+    return max;
+  };
+
+  const formatInlineCode = (text) => {
+    const ticks = '`'.repeat(longestBacktickRun(text) + 1);
+    const needsPad = text.startsWith('`') || text.endsWith('`') || (/^\s+$/.test(text) && text.length > 0);
+    return needsPad ? `${ticks} ${text} ${ticks}` : `${ticks}${text}${ticks}`;
+  };
+
+  const wrapStyled = (raw, marker) => {
+    if (!raw || !raw.trim()) return raw || '';
+    const leading = raw.match(/^\s*/)[0];
+    const trailing = raw.match(/\s*$/)[0];
+    const core = raw.trim();
+    return `${leading}${marker}${core}${marker}${trailing}`;
+  };
+
+  const extractLatex = (el) => {
+    const ann = el.querySelector?.('annotation[encoding="application/x-tex"], annotation[encoding*="tex" i]');
+    if (ann?.textContent) return ann.textContent.trim();
+    const attr = el.getAttribute?.('data-math') || el.getAttribute?.('data-tex');
+    if (attr) return attr.trim();
+    return '';
+  };
 
   const serializeTable = (table) => {
     const rows = [...table.querySelectorAll('tr')].map(tr =>
@@ -419,6 +458,20 @@
     ) {
       return '';
     }
+    if (tag === 'math-inline' || tag === 'math' || node.classList.contains('katex') || node.classList.contains('math-inline')) {
+      const tex = extractLatex(node);
+      if (tex) return formatInlineCode(tex);
+      const fallback = (node.querySelector?.('.katex-html')?.textContent || node.textContent || '').trim();
+      return fallback;
+    }
+    if (tag === 'img') {
+      const src = node.getAttribute('src') || '';
+      if (src && /^https?:\/\//i.test(src)) {
+        const alt = (node.getAttribute('alt') || 'Image').replace(/\[/g, '\\[').replace(/\]/g, '\\]').trim() || 'Image';
+        return `[${alt}](${src})`;
+      }
+      return '';
+    }
     if (tag === 'br') return '\n';
     if (tag === 'code') {
       const innerLink = node.querySelector('a[href]');
@@ -434,20 +487,19 @@
       const mdLinkMatch = raw.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
       if (mdLinkMatch) return `[${mdLinkMatch[1]}](${mdLinkMatch[2]})`;
       if (/^https?:\/\/\S+$/.test(raw)) return `[${raw}](${raw})`;
-      const text = (node.textContent || '').replace(/`/g, '\\`');
-      return `\`${text}\``;
+      return formatInlineCode(node.textContent || '');
     }
     if (tag === 'strong' || tag === 'b') {
-      const inner = [...node.childNodes].map(serializeInline).join('').trim();
-      return inner ? `**${inner}**` : '';
+      const inner = [...node.childNodes].map(serializeInline).join('');
+      return wrapStyled(inner, '**');
     }
     if (tag === 'em' || tag === 'i') {
-      const inner = [...node.childNodes].map(serializeInline).join('').trim();
-      return inner ? `*${inner}*` : '';
+      const inner = [...node.childNodes].map(serializeInline).join('');
+      return wrapStyled(inner, '*');
     }
     if (tag === 'del' || tag === 's') {
-      const inner = [...node.childNodes].map(serializeInline).join('').trim();
-      return inner ? `~~${inner}~~` : '';
+      const inner = [...node.childNodes].map(serializeInline).join('');
+      return wrapStyled(inner, '~~');
     }
     if (tag === 'a') {
       const href = node.getAttribute('href') || '';
@@ -470,7 +522,8 @@
     if (lang === 'code snippet' || lang === 'plain text') lang = '';
     const codeEl = el.querySelector('pre code') || el.querySelector('code') || el.querySelector('pre');
     const code = (codeEl?.textContent || '').replace(/\n+$/, '');
-    return `\`\`\`${lang}\n${code}\n\`\`\``;
+    const fence = '`'.repeat(Math.max(3, longestBacktickRun(code) + 1));
+    return `${fence}${lang}\n${code}\n${fence}`;
   };
 
   const serializeList = (listEl, depth = 0) => {
@@ -496,7 +549,10 @@
           }
           if (t === 'p') {
             const pText = [...n.childNodes].map(serializeInline).join('').trim();
-            if (pText) textParts.push(pText);
+            if (pText) {
+              if (textParts.length > 0) textParts.push(' ');
+              textParts.push(pText);
+            }
             continue;
           }
         }
@@ -529,11 +585,21 @@
         || node.getAttribute('aria-hidden') === 'true'
       ) continue;
 
-      if (tag === 'code-block') {
+      if (tag === 'math-block' || node.classList.contains('katex-display') || node.classList.contains('math-block')) {
+        const tex = extractLatex(node);
+        if (tex) {
+          const fence = '`'.repeat(Math.max(3, longestBacktickRun(tex) + 1));
+          out.push(`${fence}latex\n${tex}\n${fence}`);
+        } else {
+          const fallback = (node.querySelector?.('.katex-html')?.textContent || node.textContent || '').trim();
+          if (fallback) out.push(fallback);
+        }
+      } else if (tag === 'code-block') {
         out.push(serializeCodeBlock(node));
       } else if (tag === 'pre') {
         const code = (node.textContent || '').replace(/\n+$/, '');
-        out.push(`\`\`\`\n${code}\n\`\`\``);
+        const fence = '`'.repeat(Math.max(3, longestBacktickRun(code) + 1));
+        out.push(`${fence}\n${code}\n${fence}`);
       } else if (/^h[1-6]$/.test(tag)) {
         const level = Number(tag[1]);
         const text = [...node.childNodes].map(serializeInline).join('').trim();
@@ -541,6 +607,9 @@
       } else if (tag === 'p') {
         const text = [...node.childNodes].map(serializeInline).join('').trim();
         if (text) out.push(text);
+      } else if (tag === 'img') {
+        const inlineImg = serializeInline(node);
+        if (inlineImg) out.push(inlineImg);
       } else if (tag === 'ul' || tag === 'ol') {
         const list = serializeList(node, 0);
         if (list) out.push(list);
@@ -608,6 +677,35 @@
     return location.href;
   };
 
+  const userTextCache = new WeakMap();
+  const turnMarkdownCache = new WeakMap();
+
+  const extractUserTextCached = (userEl) => {
+    const rawLen = (userEl.textContent || '').length;
+    const cached = userTextCache.get(userEl);
+    if (cached && cached.rawLen === rawLen) return cached.text;
+    const text = extractUserText(userEl);
+    userTextCache.set(userEl, { rawLen, text });
+    return text;
+  };
+
+  const extractPanelMarkdownCached = (panel, isStreamingThis) => {
+    if (!panel) return '';
+    if (!isStreamingThis) {
+      const text = panel.textContent || '';
+      const sig = `${text.length}:${panel.childElementCount}:${text.slice(-24)}`;
+      const cached = turnMarkdownCache.get(panel);
+      if (cached && cached.sig === sig) return cached.md;
+      let md = serializeBlocks(panel);
+      if (!md) md = (panel.innerText || text).trim();
+      turnMarkdownCache.set(panel, { sig, md });
+      return md;
+    }
+    let md = serializeBlocks(panel);
+    if (!md) md = (panel.innerText || panel.textContent || '').trim();
+    return md;
+  };
+
   const extractTurns = () => {
     const containers = [...document.querySelectorAll('.conversation-container')];
     const turns = [];
@@ -617,7 +715,7 @@
     containers.forEach((container, index) => {
       const userEl = container.querySelector('user-query');
       if (userEl) {
-        const userText = extractUserText(userEl);
+        const userText = extractUserTextCached(userEl);
         const hasAttachment = Boolean(userEl.querySelector('img, user-query-file-preview, uploader-file-preview'));
         if (userText || hasAttachment) {
           turns.push({
@@ -638,12 +736,9 @@
         const panel = modelEl?.querySelector('message-content .markdown-main-panel')
           || modelEl?.querySelector('message-content .markdown')
           || modelEl?.querySelector('message-content');
-        let md = panel ? serializeBlocks(panel) : '';
-        if (!md && panel) {
-          md = (panel.innerText || panel.textContent || '').trim();
-        }
         const isLast = index === containers.length - 1;
         const streamingThis = isLast && generating;
+        const md = extractPanelMarkdownCached(panel, streamingThis);
         const thinkingThis = streamingThis && !md;
         if (md || streamingThis || pendingDots) {
           turns.push({
@@ -671,7 +766,10 @@
       seen.add(node);
       if (node.querySelectorAll) {
         for (const el of node.querySelectorAll(selector)) {
-          if (!seen.has(el)) results.push(el);
+          if (!seen.has(el)) {
+            seen.add(el);
+            results.push(el);
+          }
         }
         for (const el of node.querySelectorAll('*')) {
           if (el.shadowRoot) visit(el.shadowRoot);
@@ -698,17 +796,24 @@
   };
 
   const findActiveTtsStopButton = () => {
-    const candidates = queryAllDeep(
-      document,
-      'tts-control button, tts-control gem-icon-button, model-response button[aria-label], model-response gem-icon-button, .response-container-footer button[aria-label], button[data-test-id*="tts" i], button[data-test-id*="audio" i]'
-    );
-    return candidates.find((btn) => {
-      if (!btn.getClientRects().length || isDisabledControl(btn)) return false;
-      const innerLabel = btn.shadowRoot?.querySelector('button')?.getAttribute('aria-label') || '';
-      const label = (btn.getAttribute('aria-label') || innerLabel || btn.textContent || '').trim();
-      return /^(pause|stop|stop listening|pause audio|pause reading|mute)$/i.test(label)
-        || /\b(pause|stop)\b.*\b(listen|audio|speech|reading|tts)\b/i.test(label);
-    }) || null;
+    // Scope to TTS/response footers instead of scanning every node in document
+    const scopes = document.querySelectorAll('tts-control, .response-container-footer, message-actions');
+    if (!scopes.length) return null;
+    for (const scope of scopes) {
+      const candidates = queryAllDeep(
+        scope,
+        'button[aria-label], gem-icon-button, button[data-test-id*="tts" i], button[data-test-id*="audio" i]'
+      );
+      const found = candidates.find((btn) => {
+        if (!btn.getClientRects().length || isDisabledControl(btn)) return false;
+        const innerLabel = btn.shadowRoot?.querySelector('button')?.getAttribute('aria-label') || '';
+        const label = (btn.getAttribute('aria-label') || innerLabel || btn.textContent || '').trim();
+        return /^(pause|stop|stop listening|pause audio|pause reading|mute)$/i.test(label)
+          || /\b(pause|stop)\b.*\b(listen|audio|speech|reading|tts)\b/i.test(label);
+      });
+      if (found) return found;
+    }
+    return null;
   };
 
   const isTtsCurrentlyPlaying = () => {
@@ -775,14 +880,8 @@
     };
 
     const findMoreButton = () => {
-      // Search specifically inside this turn's action bar & model-response, strictly excluding suggested follow-up chips!
-      const actionBars = [
-        ...document.querySelectorAll('message-actions, .buttons-container-v2'),
-      ];
-      const turnActionBar = container.querySelector('message-actions, .buttons-container-v2')
-        || (typeof turnIndex === 'number' && actionBars[turnIndex])
-        || null;
-
+      // Search strictly inside this turn's own container so mismatched global action bar indices never trigger another turn
+      const turnActionBar = container.querySelector('message-actions, .buttons-container-v2') || null;
       const searchRoots = [turnActionBar, modelEl].filter(Boolean);
       const seenSet = new Set();
       const allControls = [];
@@ -893,7 +992,9 @@
 
     const listenItem = await wait(findListenMenuItem, 3000);
     if (!listenItem) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      const esc = () => new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true });
+      moreBtn.dispatchEvent(esc());
+      document.dispatchEvent(esc());
       return 'Listen option is unavailable for this reply.';
     }
 
@@ -901,11 +1002,57 @@
     return '';
   };
 
+  let isOverlayActive = false;
+  let initialHydrationDone = false;
+  let domObserver = null;
+  let heartbeatTimer = null;
   let lastPayloadKey = '';
+
+  const shouldObserve = () =>
+    isOverlayActive || !initialHydrationDone || busyWithAction || attaching || Boolean(stopButton()) || isTtsCurrentlyPlaying();
+
+  const updateObservationMode = () => {
+    const active = shouldObserve();
+    if (active) {
+      if (!domObserver && document.body) {
+        domObserver = new MutationObserver(schedulePush);
+        domObserver.observe(document.body, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['class', 'aria-label', 'disabled', 'aria-disabled'],
+        });
+      }
+      if (!heartbeatTimer) {
+        heartbeatTimer = setInterval(() => {
+          pushState(false);
+          if (!shouldObserve()) updateObservationMode();
+        }, 220);
+      }
+    } else {
+      if (domObserver) {
+        domObserver.disconnect();
+        domObserver = null;
+      }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    }
+  };
+
   const pushState = (force = false) => {
     try {
       const handler = window.webkit?.messageHandlers?.overlayState;
       if (!handler) return;
+      const ed = editor();
+      const ready = Boolean(ed);
+      const signedOut = ready ? false : Boolean(signInControl());
+      if (!initialHydrationDone && (ready || signedOut)) {
+        initialHydrationDone = true;
+        setTimeout(updateObservationMode, 400);
+      }
       const { turns, generating } = extractTurns();
       const previewNodes = previews();
       const attachmentLoading = previewNodes.some(p => p.querySelector('.gem-attachment-content')?.classList.contains('loading'));
@@ -913,8 +1060,8 @@
       const state = {
         url: resolvedUrl,
         isNewChat: /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(new URL(resolvedUrl).pathname),
-        signedOut: Boolean(signInControl()),
-        ready: Boolean(editor()),
+        signedOut,
+        ready,
         isGenerating: generating,
         ttsPlaying: isTtsCurrentlyPlaying(),
         modelName: currentModelName(),
@@ -942,18 +1089,14 @@
   const startObserving = () => {
     pushState(true);
     setTimeout(() => void queueSavedModelDefaults(false), 200);
-    const observer = new MutationObserver(schedulePush);
-    if (document.body) {
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['class', 'aria-label', 'disabled', 'aria-disabled'],
-      });
-    }
-    // Lightweight heartbeat catches URL changes and streaming ticks reliably
-    setInterval(() => pushState(false), 180);
+    updateObservationMode();
+    // Cap cold-boot hydration observation window at 8s so a signed-out/idle hidden view still goes to 0Hz
+    setTimeout(() => {
+      if (!initialHydrationDone) {
+        initialHydrationDone = true;
+        updateObservationMode();
+      }
+    }, 8000);
   };
 
   if (document.readyState === 'loading') {
@@ -964,6 +1107,7 @@
 
   let attaching = false;
   let attachGeneration = 0;
+  let clearRequestedGen = 0;
 
   const findAttachmentPreviews = () => {
     const direct = previews();
@@ -1064,9 +1208,9 @@
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
         // Fallback for Gemini UI layouts that lazy-mount <input type="file">:
-        // dispatch a native paste/drop event directly onto the composer editor.
+        // dispatch a native paste event and fall back to drop if paste wasn't handled.
         box.focus();
-        let pasted = false;
+        let handled = false;
         try {
           const pasteEvent = new ClipboardEvent('paste', {
             bubbles: true,
@@ -1074,9 +1218,10 @@
             clipboardData: data,
           });
           box.dispatchEvent(pasteEvent);
-          pasted = true;
+          await sleep(120);
+          handled = pasteEvent.defaultPrevented || previews().length > existing.size;
         } catch (_) {}
-        if (!pasted) {
+        if (!handled) {
           const dropEvent = new DragEvent('drop', {
             bubbles: true,
             cancelable: true,
@@ -1107,9 +1252,11 @@
       return 'Gemini didn’t finish uploading the image.';
     } finally {
       attaching = false;
-      if (myGen !== attachGeneration && findAttachmentPreviews().length > 0) {
+      // Only clear if an explicit clear-attachment arrived after myGen (never clear a newer replacement image!)
+      if (clearRequestedGen >= myGen && myGen !== attachGeneration && findAttachmentPreviews().length > 0) {
         setTimeout(() => void clearAllAttachments(), 50);
       }
+      updateObservationMode();
     }
   };
 
@@ -1136,6 +1283,12 @@
   };
 
   globalThis.miniGemOverlay = async (action, payload) => {
+    if (action === 'set-active') {
+      isOverlayActive = Boolean(payload);
+      updateObservationMode();
+      if (isOverlayActive) pushState(true);
+      return '';
+    }
     if (action === 'snapshot') {
       pushState(true);
       return '';
@@ -1145,21 +1298,26 @@
       return '';
     }
     if (action === 'attach') {
+      updateObservationMode();
       return await attachFile(payload);
     }
     if (action === 'clear-attachment') {
       attachGeneration++;
+      clearRequestedGen = attachGeneration;
       await clearAllAttachments();
+      updateObservationMode();
       return '';
     }
     if (action === 'stop') {
       const btn = stopButton();
       if (btn) btn.click();
       pushState(true);
+      updateObservationMode();
       return '';
     }
     if (action === 'listen') {
       busyWithAction = true;
+      updateObservationMode();
       try {
         if (probingThinking) await wait(() => !probingThinking, 1500);
         const err = await startOfficialListen(payload?.turnIndex);
@@ -1167,19 +1325,22 @@
         return err;
       } finally {
         busyWithAction = false;
+        updateObservationMode();
       }
     }
     if (action === 'stop-listen') {
       stopOfficialListen();
       pushState(true);
+      updateObservationMode();
       return '';
     }
     if (action === 'send') {
       busyWithAction = true;
+      updateObservationMode();
       try {
         // Ensure saved Default model / thinking level have finished applying before sending on a new chat
         const route = isNewChat() ? '__new_chat__' : location.pathname;
-        if (defaultsAppliedForRoute !== route) {
+        if (isNewChat() && defaultsAppliedForRoute !== route) {
           queueSavedModelDefaults(false);
         }
         await Promise.race([defaultsInFlight, sleep(3500)]);
@@ -1192,8 +1353,9 @@
         if (attaching) {
           await wait(() => !attaching, 30000);
         }
+        const wantsImage = Boolean(payload?.image || payload?.hasPreUploadedImage);
         // If user removed the image before sending, guarantee no stale attachment remains in Gemini's composer!
-        if (!payload?.image && findAttachmentPreviews().length > 0) {
+        if (!wantsImage && findAttachmentPreviews().length > 0) {
           await clearAllAttachments();
         }
         // If payload includes an image that wasn't pre-uploaded yet, upload it now
@@ -1205,6 +1367,11 @@
         const text = (payload?.text || '').trim();
         if (text) {
           setPromptText(box, text);
+        } else if (box.textContent.trim()) {
+          // Image-only send: clear any stale draft text sitting in the hidden composer
+          box.textContent = '';
+          box.classList.add('ql-blank');
+          box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
         }
 
         // Wait briefly for the Send button to become enabled
@@ -1228,6 +1395,7 @@
         return '';
       } finally {
         busyWithAction = false;
+        updateObservationMode();
       }
     }
     return 'Unknown overlay action.';

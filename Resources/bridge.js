@@ -2,8 +2,10 @@
 // No native functions are exposed to the page.
 (() => {
   if (location.origin !== 'https://gemini.google.com') return;
+  if (globalThis.__miniGemBridgeInstalled) return;
+  globalThis.__miniGemBridgeInstalled = true;
+
   const isChat = () => /^\/(?:u\/\d+\/)?(?:$|app(?:\/|$))/.test(location.pathname);
-  const isNew = () => /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(location.pathname);
   const editor = () => document.querySelector('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], [aria-label="Enter a prompt for Gemini"]');
   const previews = () => document.querySelectorAll('uploader-file-preview');
   const signIn = () => [...document.querySelectorAll('a[href], button')]
@@ -82,15 +84,32 @@
       -webkit-user-select: text !important;
     }
 
+    /* Hide redundant hover tooltip pills (Material, GDS/Luminous, CDK, Popover) while hovering sidebar items */
+    html:has([data-minigem-sidebar="1"]:hover) .cdk-overlay-pane.mat-mdc-tooltip-panel,
+    html:has([data-minigem-sidebar="1"]:hover) mat-tooltip-component,
+    html:has([data-minigem-sidebar="1"]:hover) [role="tooltip"],
+    html:has([data-minigem-sidebar="1"]:hover) gem-tooltip,
+    html:has([data-minigem-sidebar="1"]:hover) gds-tooltip,
+    html:has([data-minigem-sidebar="1"]:hover) [popover="hint"],
+    html:has([data-minigem-sidebar="1"]:hover) .cdk-overlay-pane:not(:has(button, a, input, [role="button"], [role="menu"], [role="menuitem"], [role="dialog"], [role="listbox"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [tabindex="0"], gem-menu, gem-menu-item, .mat-mdc-menu-panel)),
+    html:has([data-minigem-sidebar="1"]:hover) [popover]:popover-open:not(:has(button, a, input, [role="button"], [role="menu"], [role="menuitem"], [role="dialog"], [role="listbox"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [tabindex="0"], gem-menu, gem-menu-item)),
+    [data-minigem-sidebar="1"] [role="tooltip"],
+    [data-minigem-sidebar="1"] gem-tooltip,
+    [data-minigem-sidebar="1"] gds-tooltip {
+      display: none !important;
+      opacity: 0 !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
+
     /* Keep Gemini's fixed top-left brand logo aligned on the same row as the shifted search & sidebar toggle buttons */
     [data-minigem-logo="1"] {
       transform: translateY(38px) !important;
     }
 
-    /* Liquid Glass styling for Gemini Refined Settings dialog & compact Settings/More popovers
+    /* Liquid Glass styling for compact Settings/More popovers
        (leaves gem-menu, mat-mdc-menu-panel, at-mentions, and luminous-hover-card to gemini-refined) */
-    [data-minigem-glass-popover="1"],
-    #gemini-defaults-dialog {
+    [data-minigem-glass-popover="1"] {
       background: var(--minigem-popover-bg, rgba(255, 255, 255, 0.76)) !important;
       background-color: var(--minigem-popover-bg, rgba(255, 255, 255, 0.76)) !important;
       backdrop-filter: blur(22px) saturate(175%) !important;
@@ -100,11 +119,6 @@
     [data-minigem-popover-inner="1"] {
       background: transparent !important;
       background-color: transparent !important;
-    }
-    #gemini-defaults-dialog::backdrop {
-      background: rgba(0, 0, 0, 0.24) !important;
-      backdrop-filter: blur(4px) !important;
-      -webkit-backdrop-filter: blur(4px) !important;
     }
 
     /* Static top nav (New chat, Library, Images, Scheduled, Customise, More) + ONE unified scrollable area for Notebooks + All */
@@ -285,14 +299,35 @@
 
   const parseRGBA = (str) => {
     if (!str || str === 'transparent') return null;
-    const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/);
-    if (!m) return null;
-    return {
-      r: Number(m[1]),
-      g: Number(m[2]),
-      b: Number(m[3]),
-      a: m[4] === undefined ? 1 : Number(m[4]),
-    };
+    const trimmed = str.trim();
+    const m = trimmed.match(/^rgba?\(\s*([\d.]+)\s*[, ]\s*([\d.]+)\s*[, ]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i);
+    if (m) {
+      return {
+        r: Number(m[1]),
+        g: Number(m[2]),
+        b: Number(m[3]),
+        a: m[4] === undefined ? 1 : Number(m[4]),
+      };
+    }
+    const hex = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+    if (hex) {
+      const h = hex[1];
+      if (h.length === 3) {
+        return {
+          r: parseInt(h[0] + h[0], 16),
+          g: parseInt(h[1] + h[1], 16),
+          b: parseInt(h[2] + h[2], 16),
+          a: 1,
+        };
+      }
+      return {
+        r: parseInt(h.slice(0, 2), 16),
+        g: parseInt(h.slice(2, 4), 16),
+        b: parseInt(h.slice(4, 6), 16),
+        a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+      };
+    }
+    return null;
   };
 
   // Detect the full-height left sidebar container purely by layout geometry (resilient to Gemini DOM changes)
@@ -336,22 +371,15 @@
       || (document.documentElement.style.colorScheme !== 'light'
           && window.matchMedia?.('(prefers-color-scheme: dark)')?.matches);
 
-    // Read Gemini's stable theme surface token directly—never probe scrolling chat elements
+    // Read Gemini's stable theme surface token directly without mutating the DOM
     if (document.body) {
       const token = getComputedStyle(document.body).getPropertyValue('--gem-sys-color--surface').trim()
         || getComputedStyle(document.documentElement).getPropertyValue('--gem-sys-color--surface').trim();
-      if (token) {
-        const probe = document.createElement('div');
-        probe.style.color = token;
-        probe.style.display = 'none';
-        document.body.appendChild(probe);
-        const parsed = parseRGBA(getComputedStyle(probe).color);
-        probe.remove();
-        if (parsed) {
-          const lum = 0.299 * parsed.r + 0.587 * parsed.g + 0.114 * parsed.b;
-          cachedTheme = { surface: parsed, isDark: lum < 128 };
-          return cachedTheme;
-        }
+      const parsed = parseRGBA(token);
+      if (parsed) {
+        const lum = 0.299 * parsed.r + 0.587 * parsed.g + 0.114 * parsed.b;
+        cachedTheme = { surface: parsed, isDark: lum < 128 };
+        return cachedTheme;
       }
     }
     cachedTheme = {
@@ -366,10 +394,12 @@
   let activeGridParent = null;
   let activeLogo = null;
   let activePaneOffset = null;
-  let lastReportedDark = null;
   let isResizingSidebar = false;
   let sidebarToggleUntil = 0;
   let savedSidebarWidth = null;
+  let taggedFluidNodes = new WeakSet();
+  let clearedCheckedNodes = new WeakSet();
+  let unscrollCheckedNodes = new WeakSet();
   try {
     const rawW = Number(localStorage.getItem('minigem:sidebarWidth'));
     if (Number.isFinite(rawW) && rawW >= 200 && rawW <= 520) savedSidebarWidth = Math.round(rawW);
@@ -424,7 +454,6 @@
     if (!document.body) return null;
     resizerEl = document.createElement('div');
     resizerEl.id = 'minigem-sidebar-resizer';
-    resizerEl.title = 'Drag to resize sidebar (double-click to reset)';
 
     resizerEl.addEventListener('pointerdown', (event) => {
       if (event.button !== 0 || !activeSidebar) return;
@@ -518,6 +547,7 @@
     document.querySelectorAll('[data-minigem-sidebar-fill="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-fill'));
     document.querySelectorAll('[data-minigem-sidebar-inset="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-inset'));
     document.querySelectorAll('[data-minigem-sidebar-row="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-row'));
+    taggedFluidNodes = new WeakSet();
     if (activePaneOffset) {
       activePaneOffset.removeAttribute('data-minigem-pane-offset');
       activePaneOffset = null;
@@ -536,13 +566,25 @@
     const isInsideOverlay = (el) => Boolean(el.closest('[popover], [role="menu"], [role="dialog"], .cdk-overlay-pane, gem-menu'));
 
     for (const child of sidebar.querySelectorAll('*')) {
-      if (isInsideOverlay(child)) continue;
+      if (taggedFluidNodes.has(child)) continue;
+      if (isInsideOverlay(child)) {
+        taggedFluidNodes.add(child);
+        continue;
+      }
       if (child.hasAttribute('data-minigem-sidebar-fill')
         || child.hasAttribute('data-minigem-sidebar-inset')
-        || child.hasAttribute('data-minigem-sidebar-row')) continue;
+        || child.hasAttribute('data-minigem-sidebar-row')) {
+        taggedFluidNodes.add(child);
+        continue;
+      }
       const tag = child.tagName;
-      if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'MAT-ICON') continue;
+      if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'MAT-ICON') {
+        taggedFluidNodes.add(child);
+        continue;
+      }
       const cr = child.getBoundingClientRect();
+      if (cr.width === 0 && cr.height === 0) continue; // Not laid out yet; revisit once hydrated
+      taggedFluidNodes.add(child);
       if (cr.width < 110) continue;
 
       const isInteractiveRow = child.matches('a, button, [role="listitem"], [role="button"], .conversation, .side-nav-action-button');
@@ -715,10 +757,6 @@
         ? '0 14px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.20), inset 0 0 0 1px rgba(255, 255, 255, 0.13)'
         : '0 12px 36px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.55)'
     );
-    if (isDark !== lastReportedDark) {
-      lastReportedDark = isDark;
-      window.webkit?.messageHandlers?.miniGemLayout?.postMessage({ isDark });
-    }
   };
 
   const findTopLeftLogoElement = (sidebar) => {
@@ -751,8 +789,10 @@
     if (!sidebar) return;
     const existingUnified = sidebar.querySelector('[data-minigem-unified-scroll="1"]');
     if (existingUnified) {
-      // Keep any newly-hydrated inner scroll containers flattened into the one unified scroller
+      // Only inspect newly added nodes inside the unified scroller (avoids O(N) getComputedStyle per frame)
       for (const el of existingUnified.querySelectorAll('*')) {
+        if (unscrollCheckedNodes.has(el)) continue;
+        unscrollCheckedNodes.add(el);
         const oy = getComputedStyle(el).overflowY;
         if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
           el.setAttribute('data-minigem-unscroll', '1');
@@ -762,9 +802,19 @@
     }
 
     const cleanText = (el) => {
-      const clone = el.cloneNode(true);
-      clone.querySelectorAll('mat-icon, svg, .cdk-visually-hidden, .sr-only').forEach(n => n.remove());
-      return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      let out = '';
+      const walk = (node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          out += node.nodeValue || '';
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const tag = node.tagName;
+        if (tag === 'MAT-ICON' || tag === 'SVG' || node.classList.contains('cdk-visually-hidden') || node.classList.contains('sr-only')) return;
+        for (let c = node.firstChild; c; c = c.nextSibling) walk(c);
+      };
+      walk(el);
+      return out.replace(/\s+/g, ' ').trim();
     };
 
     // 1. Find primary nav buttons (Library, Images, Scheduled, Customise, More)
@@ -899,6 +949,7 @@
 
     // Flatten any nested scroll containers inside Notebooks or All so there is ONLY ONE scrollbar
     for (const el of unified.querySelectorAll('*')) {
+      unscrollCheckedNodes.add(el);
       const oy = getComputedStyle(el).overflowY;
       if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
         el.setAttribute('data-minigem-unscroll', '1');
@@ -906,9 +957,9 @@
     }
   };
 
+  // Locale-independent collapsed check (geometry + ARIA/class hints, works in all languages)
   const isSidebarCollapsed = (sidebar) => {
     if (!sidebar) return true;
-    // Check collapsed class/attribute hints on sidebar or ancestors
     let el = sidebar;
     for (let i = 0; i < 4 && el && el !== document.body; i++) {
       const cls = typeof el.className === 'string' ? el.className : '';
@@ -918,15 +969,26 @@
       if (el.getAttribute('aria-expanded') === 'false') return true;
       el = el.parentElement;
     }
-    // Check if the "New chat" / "Library" text label is absent or hidden (icon-only rail state)
-    const hasVisibleNavText = [...sidebar.querySelectorAll('a, button, span, div')].some((node) => {
-      if (node.children.length > 1) return false;
-      const t = (node.textContent || '').trim();
-      if (!/^(new chat|library|images|scheduled|notebooks)$/i.test(t)) return false;
-      const r = node.getBoundingClientRect();
-      return r.width > 16 && r.height > 8 && getComputedStyle(node).opacity !== '0';
+    if (!sidebar.hasAttribute('data-minigem-custom-width')) {
+      return sidebar.getBoundingClientRect().width < 130;
+    }
+    // While custom width is applied, detect whether any visible nav item still displays a text label (any language)
+    const hasVisibleNavLabel = [...sidebar.querySelectorAll('a, button, [role="button"], [role="listitem"]')].some((ctrl) => {
+      if (ctrl.closest('[popover], [role="menu"], [role="dialog"]')) return false;
+      const cr = ctrl.getBoundingClientRect();
+      if (cr.width < 90 || cr.height < 18 || cr.height > 64) return false;
+      const walker = document.createTreeWalker(ctrl, NodeFilter.SHOW_TEXT);
+      let textNode;
+      while ((textNode = walker.nextNode())) {
+        if (!textNode.nodeValue || !textNode.nodeValue.trim()) continue;
+        const parent = textNode.parentElement;
+        if (!parent || parent.closest('mat-icon, svg, .cdk-visually-hidden, .sr-only')) continue;
+        const r = parent.getBoundingClientRect();
+        if (r.width > 12 && r.height > 8 && getComputedStyle(parent).opacity !== '0') return true;
+      }
+      return false;
     });
-    return !hasVisibleNavText;
+    return !hasVisibleNavLabel;
   };
 
   const applyGlassSidebar = () => {
@@ -939,6 +1001,8 @@
       if (activeSidebar && activeSidebar !== sidebar) {
         activeSidebar.removeAttribute('data-minigem-sidebar');
         clearCustomSidebarWidth();
+        clearedCheckedNodes = new WeakSet();
+        unscrollCheckedNodes = new WeakSet();
         document.querySelectorAll('[data-minigem-shell="1"]').forEach(el => el.removeAttribute('data-minigem-shell'));
         document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
         document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
@@ -951,10 +1015,12 @@
 
       let sidebarWidth = 0;
       let glassReady = false;
+      let collapsed = true;
       if (sidebar) {
         sidebar.setAttribute('data-minigem-sidebar', '1');
-        const collapsed = isSidebarCollapsed(sidebar);
+        collapsed = isSidebarCollapsed(sidebar);
         const transitioning = Date.now() < sidebarToggleUntil;
+        let taggedFluid = false;
 
         if (collapsed) {
           clearCustomSidebarWidth();
@@ -962,6 +1028,7 @@
           const naturalRect = sidebar.getBoundingClientRect();
           if (naturalRect.width >= 160) {
             applyCustomSidebarWidth(sidebar, savedSidebarWidth);
+            taggedFluid = true;
           }
         }
 
@@ -969,7 +1036,7 @@
         sidebarWidth = Math.round(Math.max(0, rect.right));
         if (sidebarWidth >= 140) {
           document.documentElement.style.setProperty('--minigem-live-sidebar-w', `${sidebarWidth}px`);
-          tagSidebarFluidChildren(sidebar);
+          if (!taggedFluid) tagSidebarFluidChildren(sidebar);
         }
 
         // Identify the right-hand main chat pane so it paints its own opaque surface in CSS
@@ -989,14 +1056,25 @@
           p = p.parentElement;
         }
 
-        // Clear opaque neutral surface backgrounds and scroll-fade gradient bars inside the sidebar
+        // Clear opaque neutral surface backgrounds and scroll-fade gradient bars inside the sidebar (cached per node)
         const descendants = sidebar.querySelectorAll('*');
         for (const el of descendants) {
+          if (clearedCheckedNodes.has(el)) continue;
           const tag = el.tagName;
-          if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'INPUT' || tag === 'MAT-ICON') continue;
+          if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'INPUT' || tag === 'MAT-ICON') {
+            clearedCheckedNodes.add(el);
+            continue;
+          }
+          const hasGradClear = el.hasAttribute('data-minigem-gradient-clear');
+          const hasGlassClear = el.hasAttribute('data-minigem-glass-clear');
+          if (hasGradClear && hasGlassClear) {
+            clearedCheckedNodes.add(el);
+            continue;
+          }
           const style = getComputedStyle(el);
+          clearedCheckedNodes.add(el);
 
-          if (!el.hasAttribute('data-minigem-gradient-clear')) {
+          if (!hasGradClear) {
             const bgImg = style.backgroundImage || '';
             const shadow = style.boxShadow || '';
             if (bgImg.includes('gradient(') || (shadow && shadow !== 'none' && !el.closest('button, a[href]'))) {
@@ -1005,7 +1083,7 @@
             }
           }
 
-          if (el.hasAttribute('data-minigem-glass-clear')) continue;
+          if (hasGlassClear) continue;
           const bg = parseRGBA(style.backgroundColor);
           if (!bg || bg.a < 0.65) continue;
           const chroma = Math.max(bg.r, bg.g, bg.b) - Math.min(bg.r, bg.g, bg.b);
@@ -1020,6 +1098,14 @@
         if (logo) {
           activeLogo = logo;
           logo.setAttribute('data-minigem-logo', '1');
+        }
+
+        // Suppress native macOS hover tooltip bubbles (`title` attributes) on sidebar elements
+        for (const titled of sidebar.querySelectorAll('[title]')) {
+          titled.removeAttribute('title');
+        }
+        for (const svgTitle of sidebar.querySelectorAll('svg title')) {
+          svgTitle.remove();
         }
 
         // Pin primary sidebar navigation buttons (Library, Images, Scheduled, Customise, More) above the scrollable area
@@ -1040,7 +1126,7 @@
       syncThemeSurfaceCSS(false);
       document.documentElement.classList.toggle('minigem-glass-active', glassReady);
       document.documentElement.classList.toggle('minigem-sidebar-hidden', sidebarWidth < 20);
-      updateResizerPosition(sidebar && !isSidebarCollapsed(sidebar) ? sidebarWidth : 0);
+      updateResizerPosition(sidebar && !collapsed ? sidebarWidth : 0);
     } catch (_) {}
   };
 
@@ -1204,6 +1290,16 @@
   };
 
   let layoutTimer = null;
+  let popoverTimer = null;
+  const schedulePopovers = () => {
+    if (popoverTimer) return;
+    popoverTimer = requestAnimationFrame(() => {
+      popoverTimer = null;
+      applyGlassPopovers();
+    });
+  };
+  globalThis.__miniGemRefreshPopovers = schedulePopovers;
+
   const scheduleLayout = () => {
     if (layoutTimer) return;
     layoutTimer = requestAnimationFrame(() => {
@@ -1218,105 +1314,132 @@
     const ro = new ResizeObserver(scheduleLayout);
     if (document.documentElement) ro.observe(document.documentElement);
 
+    let observedSidebar = null;
+    let activeSidebarMo = null;
     const attachSidebarObservers = () => {
-      if (activeSidebar && !activeSidebar.dataset.minigemRo) {
-        activeSidebar.dataset.minigemRo = '1';
+      if (activeSidebar === observedSidebar) return;
+      if (observedSidebar) {
+        try { ro.unobserve(observedSidebar); } catch (_) {}
+      }
+      if (activeSidebarMo) {
+        activeSidebarMo.disconnect();
+        activeSidebarMo = null;
+      }
+      observedSidebar = activeSidebar;
+      if (activeSidebar) {
         ro.observe(activeSidebar);
         // Only observe mutations inside the sidebar itself (not the scrolling chat thread)
-        const sidebarMo = new MutationObserver(scheduleLayout);
-        sidebarMo.observe(activeSidebar, { childList: true, subtree: true });
+        activeSidebarMo = new MutationObserver(scheduleLayout);
+        activeSidebarMo.observe(activeSidebar, { childList: true, subtree: true });
       }
     };
     attachSidebarObservers();
 
-    // Watch Angular CDK overlay container & popovers directly (zero chat-scroll overhead)
+    // Watch Angular CDK overlay container & popovers directly (zero chat-scroll overhead, no 350ms poller)
     let overlayObserved = false;
     const attachOverlayObserver = () => {
       if (overlayObserved) return;
       const overlayContainer = document.querySelector('.cdk-overlay-container');
       if (!overlayContainer) return;
       overlayObserved = true;
-      const overlayMo = new MutationObserver(() => requestAnimationFrame(applyGlassPopovers));
+      const overlayMo = new MutationObserver(schedulePopovers);
       overlayMo.observe(overlayContainer, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-visible', 'class', 'style'] });
     };
     attachOverlayObserver();
 
-    // Observe only theme attribute changes on <html> and <body> (never subtree chat scroll mutations)
+    // Observe ONLY class and data-theme on <html> and <body> (never 'style', so 60fps sidebar CSS-variable drag never triggers hit-tests!)
     const themeMo = new MutationObserver(() => {
       cachedTheme = null;
-      lastReportedDark = null;
+      clearedCheckedNodes = new WeakSet();
       scheduleLayout();
     });
-    const attrOpts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] };
+    const attrOpts = { attributes: true, attributeFilter: ['class', 'data-theme'] };
     themeMo.observe(document.documentElement, attrOpts);
     if (document.body) {
       themeMo.observe(document.body, attrOpts);
-      // Direct child additions catch .cdk-overlay-container mount or [popover] / <dialog> opening
+      // Direct child additions catch .cdk-overlay-container mount, full-screen lightboxes, or [popover] / <dialog> opening
       const bodyChildMo = new MutationObserver(() => {
         attachOverlayObserver();
-        requestAnimationFrame(applyGlassPopovers);
+        schedulePopovers();
       });
       bodyChildMo.observe(document.body, { childList: true });
     }
 
     // Native HTML Popover API toggle events
-    document.addEventListener('toggle', () => requestAnimationFrame(applyGlassPopovers), true);
+    document.addEventListener('toggle', schedulePopovers, true);
+
+    // Strip any lazily re-bound `title` attribute on sidebar hover before macOS NSToolTip displays it
+    document.addEventListener('mouseover', (event) => {
+      if (!activeSidebar) return;
+      let node = event.target;
+      if (!node || !activeSidebar.contains(node)) return;
+      while (node && node !== activeSidebar.parentElement) {
+        if (node.nodeType === Node.ELEMENT_NODE && node.hasAttribute('title')) {
+          node.removeAttribute('title');
+        }
+        node = node.parentElement;
+      }
+    }, true);
 
     window.addEventListener('resize', scheduleLayout, { passive: true });
     window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener('change', () => {
       cachedTheme = null;
-      lastReportedDark = null;
+      clearedCheckedNodes = new WeakSet();
       scheduleLayout();
     });
-    // Catch sidebar toggle clicks cleanly: release custom width during Gemini's collapse/expand transition
+
+    let clickSyncTimer = null;
+    let toggleFinishTimer = null;
+    const isSidebarToggleControl = (btn) => {
+      if (!btn) return false;
+      const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('mattooltip') || ''} ${btn.getAttribute('data-test-id') || ''}`.toLowerCase();
+      if (/\b(search|new chat|settings|filter|more|close|delete|share|pin|rename)\b/.test(label)) return false;
+      if (/\b(collapse|expand|main menu|navigation drawer|side.?nav|sidebar|hide menu|show menu|toggle.*menu|toggle.*sidebar)\b/.test(label)) {
+        return true;
+      }
+      const icon = btn.querySelector('mat-icon');
+      const iconName = `${icon?.textContent || ''} ${icon?.getAttribute('fonticon') || ''}`.trim().toLowerCase();
+      return /\b(menu|dock_to_left|dock_to_right|side_navigation|left_panel_close|left_panel_open)\b/.test(iconName);
+    };
+
+    // Catch sidebar toggle clicks cleanly: release custom width ONLY during actual collapse/expand transitions
     document.addEventListener('click', (event) => {
       const btn = event.target?.closest?.('button, [role="button"]');
-      if (btn) {
-        const label = (btn.getAttribute('aria-label') || btn.getAttribute('mattooltip') || '').toLowerCase();
-        const r = btn.getBoundingClientRect();
-        const isSidebarToggle = /collapse|expand|menu|sidebar|navigation|drawer/.test(label)
-          || (activeSidebar && activeSidebar.contains(btn) && r.top < 120)
-          || (activeLogo && (activeLogo === btn || activeLogo.contains(btn)));
-        if (isSidebarToggle) {
-          sidebarToggleUntil = Date.now() + 420;
-          clearCustomSidebarWidth();
-          setTimeout(() => {
-            applyGlassSidebar();
-            attachSidebarObservers();
-          }, 120);
-          setTimeout(() => {
-            applyGlassSidebar();
-            applyGlassPopovers();
-          }, 460);
-          return;
-        }
+      if (isSidebarToggleControl(btn)) {
+        sidebarToggleUntil = Date.now() + 420;
+        clearCustomSidebarWidth();
+        if (toggleFinishTimer) clearTimeout(toggleFinishTimer);
+        requestAnimationFrame(() => {
+          applyGlassSidebar();
+          attachSidebarObservers();
+        });
+        toggleFinishTimer = setTimeout(() => {
+          toggleFinishTimer = null;
+          applyGlassSidebar();
+          attachSidebarObservers();
+          applyGlassPopovers();
+        }, 460);
+        return;
       }
-      setTimeout(() => {
-        applyGlassSidebar();
+      if (clickSyncTimer) clearTimeout(clickSyncTimer);
+      clickSyncTimer = setTimeout(() => {
+        clickSyncTimer = null;
         attachSidebarObservers();
         attachOverlayObserver();
-        applyGlassPopovers();
-      }, 60);
-      setTimeout(() => {
-        applyGlassSidebar();
-        applyGlassPopovers();
-      }, 320);
-      setTimeout(applyGlassPopovers, 750);
+        scheduleLayout();
+      }, 90);
     }, true);
 
     setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 300);
-    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 1000);
-    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 2500);
-    // Lightweight watcher catches full-screen lightboxes regardless of where/when Angular mounts them
-    setInterval(() => {
-      if (document.visibilityState === 'visible') applyGlassPopovers();
-    }, 350);
+    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 1200);
+    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); attachOverlayObserver(); applyGlassPopovers(); }, 2800);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observeLayout, { once: true });
   else observeLayout();
 
   // --- Authenticated Image Fallback (fixes WebKit ITP blocking cross-site Google image cookies) ---
   const pendingProxyImages = new Map();
+  const activeBlobUrls = new Set();
   let proxyImageSeq = 0;
 
   const isGoogleImageURL = (raw) => {
@@ -1354,10 +1477,24 @@
       const bytes = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
       const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime || 'image/png' }));
+      const prevBlob = img.dataset.minigemBlobUrl;
+      if (prevBlob) {
+        URL.revokeObjectURL(prevBlob);
+        activeBlobUrls.delete(prevBlob);
+      }
+      img.dataset.minigemBlobUrl = blobUrl;
+      activeBlobUrls.add(blobUrl);
       img.removeAttribute('srcset');
       img.src = blobUrl;
     } catch (_) {}
   };
+
+  window.addEventListener('pagehide', () => {
+    for (const url of activeBlobUrls) {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
+    activeBlobUrls.clear();
+  });
 
   document.addEventListener('error', (event) => {
     const target = event.target;
@@ -1366,29 +1503,55 @@
     }
   }, true);
 
+  const checkImageNode = (img) => {
+    if (img.complete && img.naturalWidth === 0) {
+      requestImageProxy(img);
+    }
+  };
   const scanBrokenImages = () => {
-    document.querySelectorAll('img').forEach((img) => {
-      if (img.complete && img.naturalWidth === 0) {
-        requestImageProxy(img);
+    document.querySelectorAll('img').forEach(checkImageNode);
+  };
+  const startBrokenImageWatcher = () => {
+    scanBrokenImages();
+    setTimeout(scanBrokenImages, 1200);
+    if (!document.body) return;
+    const imgMo = new MutationObserver((records) => {
+      for (const r of records) {
+        for (const node of r.addedNodes) {
+          if (node.nodeType !== Node.ELEMENT_NODE) continue;
+          if (node.tagName === 'IMG') {
+            checkImageNode(node);
+          } else if (node.querySelectorAll) {
+            node.querySelectorAll('img').forEach(checkImageNode);
+          }
+        }
       }
     });
+    imgMo.observe(document.body, { childList: true, subtree: true });
   };
-  setInterval(scanBrokenImages, 900);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startBrokenImageWatcher, { once: true });
+  else startBrokenImageWatcher();
 
-  // Allow dragging the native macOS window from empty top-bar whitespace
+  // Allow dragging the native macOS window from empty top-bar whitespace (never steal from #minigem-sidebar-resizer)
   document.addEventListener('mousedown', (event) => {
     if (event.button !== 0 || event.clientY > 44) return;
-    const interactive = event.target?.closest?.('button, a, input, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], mat-icon, select');
+    const interactive = event.target?.closest?.('#minigem-sidebar-resizer, button, a, input, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], mat-icon, select');
     if (interactive) return;
     window.webkit?.messageHandlers?.miniGemWindowDrag?.postMessage({});
   }, true);
 
-  const applyThemeClasses = (mode) => {
+  const applyThemeClasses = (payload) => {
+    const mode = typeof payload === 'string' ? payload : payload?.mode;
+    const followSystem = typeof payload === 'object' && payload !== null ? Boolean(payload.followSystem) : false;
     if (mode !== 'dark' && mode !== 'light') return;
     const dark = mode === 'dark';
     try {
       localStorage.setItem('Bard-Color-Theme', dark ? 'Bard-Dark-Theme' : 'Bard-Light-Theme');
-      localStorage.setItem('minigem:theme', mode);
+      if (followSystem) {
+        localStorage.removeItem('minigem:theme');
+      } else {
+        localStorage.setItem('minigem:theme', mode);
+      }
     } catch (_) {}
     document.documentElement.style.colorScheme = mode;
     document.documentElement.classList.toggle('dark-theme', dark);
@@ -1402,7 +1565,7 @@
     document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
     document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
     cachedTheme = null;
-    lastReportedDark = null;
+    clearedCheckedNodes = new WeakSet();
     syncThemeSurfaceCSS(true);
     requestAnimationFrame(() => {
       applyGlassSidebar();
@@ -1410,11 +1573,11 @@
     });
   };
 
-  // Re-apply saved miniGem theme preference immediately if user toggled dark/light mode
+  // Re-apply saved explicit miniGem theme preference immediately if user chose fixed Dark/Light mode
   try {
     const savedTheme = localStorage.getItem('minigem:theme');
     if (savedTheme === 'dark' || savedTheme === 'light') {
-      applyThemeClasses(savedTheme);
+      applyThemeClasses({ mode: savedTheme, followSystem: false });
     }
   } catch (_) {}
 
@@ -1438,7 +1601,6 @@
       return '';
     }
     if (!isChat()) return 'Open a Gemini chat first.';
-    if (action === 'upload-access') return signIn() ? 'sign-in-required' : '';
     if (action === 'sign-in') {
       const link = signIn();
       if (!link) return 'Use Gemini’s Sign in button to continue.';
@@ -1450,32 +1612,20 @@
       openSettings({ type: 'gemini-refined:open-settings' });
       return '';
     }
-    if (action === 'voice-start' || action === 'voice-stop') {
-      const mic = document.querySelector('.speech_dictation_mic_button button, button[aria-label^="Dictate"], button[aria-label="Use microphone"]');
-      if (!mic || mic.disabled || mic.getAttribute('aria-disabled') === 'true' || !mic.getClientRects().length) return 'waiting';
-      const listening = mic.getAttribute('aria-pressed') === 'true';
-      if (listening === (action === 'voice-stop')) mic.click();
-      return '';
-    }
-    const screenshot = action === 'screenshot';
-    if (!screenshot && action !== 'paste-image') return 'Unknown Gemini action.';
-    if (!screenshot && !editor()?.contains(document.activeElement)) return 'native-paste';
+    if (action !== 'paste-image') return 'Unknown Gemini action.';
+    if (!editor()?.contains(document.activeElement)) return 'native-paste';
     if (signIn()) return 'sign-in-required';
     if (attaching) return 'Wait for the current image upload to finish.';
     const path = location.pathname;
     attaching = true;
     try {
-      const input = screenshot ? await wait(() => editor() && imageInput()) : imageInput();
+      const input = imageInput();
       if (location.pathname !== path) return '';
       const box = editor();
       if (!input || !box) return 'Gemini’s image uploader is unavailable. Try again in a Gemini chat.';
-      if (screenshot && signIn()) return 'sign-in-required';
       const existing = new Set(previews());
-      if (screenshot && (!isNew() || box.textContent.trim() || existing.size)) {
-        return 'Screenshot cancelled: open a new, empty Gemini chat.';
-      }
 
-      // Both native sources use the same file input as Gemini’s Upload files command.
+      // Use the same file input as Gemini’s Upload files command.
       const raw = atob(value.base64);
       const bytes = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -1483,7 +1633,6 @@
       data.items.add(new File([bytes], value.name, { type: value.mimeType }));
       input.files = data.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
-      if (screenshot) box.focus();
 
       // A preview thumbnail can exist before Gemini has processed the upload.
       const status = await wait(() => {
