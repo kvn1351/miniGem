@@ -422,14 +422,27 @@
 
     // 2. Otherwise open the 3-dot More menu on this specific reply and click official "Listen"
     const findMoreButton = () => {
-      // Collect every clickable control inside this turn outside user-query, code-block, and inline source chips
-      const allControls = queryAllDeep(container, 'gem-icon-button, button, [role="button"]')
-        .filter((el) => {
-          if (isDisabledControl(el)) return false;
-          if (el.closest?.('user-query, code-block, .source-inline-chip-container, sources-carousel')) return false;
-          const r = el.getBoundingClientRect();
-          return r.width >= 14 && r.height >= 14 && r.width <= 96 && r.height <= 96;
-        });
+      // Search both inside this turn container and any matching message-actions / footer bar for this turn
+      const actionBars = [
+        ...document.querySelectorAll('message-actions, .response-container-footer, .buttons-container-v2'),
+      ];
+      const turnActionBar = container.querySelector('message-actions, .response-container-footer, .buttons-container-v2')
+        || (typeof turnIndex === 'number' && actionBars[turnIndex])
+        || actionBars[actionBars.length - 1]
+        || null;
+
+      const searchRoots = [turnActionBar, modelEl, container].filter(Boolean);
+      const seenSet = new Set();
+      const allControls = [];
+      for (const root of searchRoots) {
+        for (const el of queryAllDeep(root, 'gem-icon-button, button, [role="button"]')) {
+          if (seenSet.has(el)) continue;
+          seenSet.add(el);
+          if (isDisabledControl(el)) continue;
+          if (el.closest?.('user-query, code-block, .source-inline-chip-container, sources-carousel')) continue;
+          allControls.push(el);
+        }
+      }
 
       const readMeta = (el) => {
         const innerBtn = el.shadowRoot?.querySelector('button');
@@ -443,7 +456,7 @@
         return { aria, hasPopup, testId, tooltip, iconText, fontIcon };
       };
 
-      // Priority A: explicit "more" / menu popup trigger button in this turn
+      // Priority A: explicit "more" / menu icon button (does not require non-zero rect in offscreen window)
       const explicit = allControls.find((el) => {
         const m = readMeta(el);
         return m.testId.includes('more')
@@ -457,29 +470,31 @@
       });
       if (explicit) return explicit;
 
-      // Priority B: the button with aria-haspopup="menu" or "true" below the message body
-      const contentEl = modelEl.querySelector('message-content');
-      const contentBottom = contentEl ? contentEl.getBoundingClientRect().bottom : 0;
-      const footerControls = allControls.filter(el => !contentEl || el.getBoundingClientRect().top >= contentBottom - 20);
+      // Priority B: direct mat-icon lookup for more_vert / more_horiz anywhere inside this turn
+      for (const root of searchRoots) {
+        for (const icon of queryAllDeep(root, 'mat-icon')) {
+          if (icon.closest?.('user-query, code-block')) continue;
+          const t = (icon.textContent || '').trim().toLowerCase();
+          const f = (icon.getAttribute('fonticon') || '').toLowerCase();
+          if (t === 'more_vert' || t === 'more_horiz' || f === 'more_vert' || f === 'more_horiz') {
+            const clickable = icon.closest('button, gem-icon-button, [role="button"]') || icon;
+            if (!isDisabledControl(clickable)) return clickable;
+          }
+        }
+      }
 
-      const popupTrigger = footerControls.find((el) => {
+      // Priority C: aria-haspopup="menu" or "true"
+      const popupTrigger = allControls.find((el) => {
         const m = readMeta(el);
         return m.hasPopup === 'menu' || m.hasPopup === 'true' || m.hasPopup === 'listbox';
-      }) || allControls.find((el) => {
-        const m = readMeta(el);
-        return m.hasPopup === 'menu' || m.hasPopup === 'true';
       });
       if (popupTrigger) return popupTrigger;
 
-      // Priority C: the rightmost icon button on the reply's bottom action row (👍 👎 ↻ 📋 ⋯)
-      if (footerControls.length) {
-        let rightmost = footerControls[0];
-        for (const el of footerControls) {
-          if (el.getBoundingClientRect().right >= rightmost.getBoundingClientRect().right) {
-            rightmost = el;
-          }
-        }
-        return rightmost;
+      // Priority D: last control inside the reply's action bar (👍 👎 ↻ 📋 ⋯)
+      if (turnActionBar) {
+        const barControls = queryAllDeep(turnActionBar, 'gem-icon-button, button, [role="button"]')
+          .filter(el => !isDisabledControl(el));
+        if (barControls.length) return barControls[barControls.length - 1];
       }
 
       return allControls.length ? allControls[allControls.length - 1] : null;
@@ -487,8 +502,11 @@
 
     const moreBtn = await wait(findMoreButton, 4000);
     if (!moreBtn) {
-      const btnCount = queryAllDeep(container, 'button, gem-icon-button, [role="button"]').length;
-      return `Listen menu unavailable for this reply (controls=${btnCount}).`;
+      const diag = queryAllDeep(container, 'button, gem-icon-button, [role="button"]')
+        .map(el => `${el.tagName.toLowerCase()}[${el.getAttribute('aria-label') || el.getAttribute('data-test-id') || ''}]`)
+        .slice(0, 6)
+        .join(', ');
+      return `Listen menu unavailable (${diag || 'no buttons in turn'}).`;
     }
 
     clickControl(moreBtn);
