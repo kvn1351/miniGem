@@ -2,41 +2,76 @@ import AVFoundation
 import Foundation
 import Speech
 
+/// Isolated audio level publisher so live Siri glow/waveform animations don't re-render the overlay thread.
+@MainActor
+final class AudioLevelMeter: ObservableObject {
+    @Published var level: CGFloat = 0
+}
+
 @MainActor
 final class SpeechInputController: ObservableObject {
     @Published private(set) var isListening = false
-    @Published private(set) var audioLevel: CGFloat = 0
     @Published private(set) var errorMessage: String?
+
+    let levelMeter = AudioLevelMeter()
 
     var onTranscriptUpdate: ((String) -> Void)?
 
     private var audioEngine: AVAudioEngine?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
-    private let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private var configChangeObserver: NSObjectProtocol?
+    private var startTask: Task<Void, Never>?
+    private lazy var recognizer: SFSpeechRecognizer? = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var prefixText = ""
     private var sessionToken = UUID()
 
+    deinit {
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        startTask?.cancel()
+        audioEngine?.stop()
+        audioEngine?.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+    }
+
+    func clearError() {
+        errorMessage = nil
+    }
+
     func toggle(currentText: String) {
-        if isListening {
+        if isListening || startTask != nil {
             stop()
         } else {
-            Task { await start(currentText: currentText) }
+            let token = UUID()
+            sessionToken = token
+            startTask = Task { [weak self] in
+                await self?.start(currentText: currentText, token: token)
+            }
         }
     }
 
-    func start(currentText: String) async {
-        guard !isListening else { return }
+    private func start(currentText: String, token: UUID) async {
+        defer {
+            if sessionToken == token {
+                startTask = nil
+            }
+        }
+        guard !isListening, !Task.isCancelled, sessionToken == token else { return }
         errorMessage = nil
         prefixText = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let micGranted = await requestMicrophonePermission()
+        guard !Task.isCancelled, sessionToken == token else { return }
         guard micGranted else {
             errorMessage = "Enable Microphone access for miniGem in System Settings → Privacy & Security."
             return
         }
 
         let speechStatus = await requestSpeechPermission()
+        guard !Task.isCancelled, sessionToken == token else { return }
         guard speechStatus == .authorized else {
             errorMessage = "Enable Speech Recognition for miniGem in System Settings → Privacy & Security."
             return
@@ -47,7 +82,7 @@ final class SpeechInputController: ObservableObject {
             return
         }
 
-        stop()
+        teardownEngine()
 
         let engine = AVAudioEngine()
         let request = SFSpeechAudioBufferRecognitionRequest()
@@ -63,15 +98,18 @@ final class SpeechInputController: ObservableObject {
             return
         }
 
+        let meter = levelMeter
+        let weakSelfBox = WeakBox(self)
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
             let level = Self.computeNormalizedLevel(from: buffer)
-            Task { @MainActor [weak self] in
-                guard let self, self.isListening else { return }
-                // Smooth attack/decay for fluid Siri-like reactivity
-                let factor: CGFloat = level > self.audioLevel ? 0.42 : 0.18
-                self.audioLevel = self.audioLevel + (level - self.audioLevel) * factor
+            Task { @MainActor in
+                guard let controller = weakSelfBox.value,
+                      controller.isListening,
+                      controller.sessionToken == token else { return }
+                let factor: CGFloat = level > meter.level ? 0.42 : 0.18
+                meter.level = meter.level + (level - meter.level) * factor
             }
         }
 
@@ -86,16 +124,32 @@ final class SpeechInputController: ObservableObject {
 
         audioEngine = engine
         recognitionRequest = request
-        let token = UUID()
-        sessionToken = token
         isListening = true
-        audioLevel = 0.08
+        levelMeter.level = 0.08
 
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isListening, self.sessionToken == token else { return }
-                if let result {
-                    let spoken = result.bestTranscription.formattedString
+                self.stop()
+            }
+        }
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            // Extract Sendable values off the callback thread before hopping to @MainActor
+            let spoken = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            let errInfo: (domain: String, code: Int, message: String)? = error.map {
+                let ns = $0 as NSError
+                return (ns.domain, ns.code, ns.localizedDescription)
+            }
+
+            Task { @MainActor [weak self] in
+                guard let self, self.isListening, self.sessionToken == token else { return }
+                if let spoken {
                     let combined: String
                     if self.prefixText.isEmpty {
                         combined = spoken
@@ -105,15 +159,16 @@ final class SpeechInputController: ObservableObject {
                         combined = "\(self.prefixText) \(spoken)"
                     }
                     self.onTranscriptUpdate?(combined)
-                    if result.isFinal {
+                    if isFinal {
                         self.stop()
                     }
                 }
-                if let error, self.isListening, self.sessionToken == token {
-                    let nsError = error as NSError
-                    // Ignore benign cancellation errors when user stops manually
-                    if nsError.code != 216 && nsError.code != 1110 {
-                        self.errorMessage = error.localizedDescription
+                if let errInfo, self.isListening, self.sessionToken == token {
+                    // Ignore benign cancellation / no-speech errors when user stops manually
+                    let isBenignCancel = (errInfo.domain == "kAFAssistantErrorDomain" || errInfo.domain == "kLSRErrorDomain")
+                        && (errInfo.code == 216 || errInfo.code == 1110 || errInfo.code == 301)
+                    if !isBenignCancel && errInfo.code != 216 && errInfo.code != 1110 {
+                        self.errorMessage = errInfo.message
                     }
                     self.stop()
                 }
@@ -123,6 +178,18 @@ final class SpeechInputController: ObservableObject {
 
     func stop() {
         sessionToken = UUID()
+        startTask?.cancel()
+        startTask = nil
+        teardownEngine()
+        isListening = false
+        levelMeter.level = 0
+    }
+
+    private func teardownEngine() {
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configChangeObserver = nil
+        }
         if let engine = audioEngine {
             if engine.isRunning {
                 engine.stop()
@@ -134,8 +201,6 @@ final class SpeechInputController: ObservableObject {
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
-        isListening = false
-        audioLevel = 0
     }
 
     private func requestMicrophonePermission() async -> Bool {
@@ -143,11 +208,7 @@ final class SpeechInputController: ObservableObject {
         case .authorized:
             return true
         case .notDetermined:
-            return await withCheckedContinuation { continuation in
-                AVCaptureDevice.requestAccess(for: .audio) { granted in
-                    continuation.resume(returning: granted)
-                }
-            }
+            return await AVCaptureDevice.requestAccess(for: .audio)
         default:
             return false
         }
@@ -164,18 +225,40 @@ final class SpeechInputController: ObservableObject {
     }
 
     private nonisolated static func computeNormalizedLevel(from buffer: AVAudioPCMBuffer) -> CGFloat {
-        guard let channelData = buffer.floatChannelData?[0] else { return 0 }
         let frameLength = Int(buffer.frameLength)
         guard frameLength > 0 else { return 0 }
         var sumSquares: Float = 0
-        for i in 0..<frameLength {
-            let sample = channelData[i]
-            sumSquares += sample * sample
+
+        if let channelData = buffer.floatChannelData?[0] {
+            for i in 0..<frameLength {
+                let sample = channelData[i]
+                sumSquares += sample * sample
+            }
+        } else if let channelData = buffer.int16ChannelData?[0] {
+            let scale: Float = 1.0 / Float(Int16.max)
+            for i in 0..<frameLength {
+                let sample = Float(channelData[i]) * scale
+                sumSquares += sample * sample
+            }
+        } else if let channelData = buffer.int32ChannelData?[0] {
+            let scale: Float = 1.0 / Float(Int32.max)
+            for i in 0..<frameLength {
+                let sample = Float(channelData[i]) * scale
+                sumSquares += sample * sample
+            }
+        } else {
+            return 0
         }
+
         let rms = sqrt(sumSquares / Float(frameLength))
         // Convert RMS to perceptual dB scale (-52 dB ... -8 dB -> 0 ... 1)
         let db = 20 * log10(max(rms, 1e-6))
         let normalized = (db + 52) / 44
         return CGFloat(min(max(normalized, 0), 1))
     }
+}
+
+private final class WeakBox<T: AnyObject>: @unchecked Sendable {
+    weak var value: T?
+    init(_ value: T) { self.value = value }
 }

@@ -3,7 +3,7 @@ import Foundation
 import WebKit
 
 struct OverlayMessage: Identifiable, Equatable {
-    enum Role: String, Equatable {
+    enum Role: String, Equatable, Sendable {
         case user
         case assistant
     }
@@ -12,10 +12,22 @@ struct OverlayMessage: Identifiable, Equatable {
     let turnIndex: Int
     let role: Role
     var text: String
-    var imageData: Data?
+    /// Pre-decoded thumbnail image cached per user turn (avoids decoding PNG Data on every SwiftUI body tick).
+    var thumbnail: NSImage?
     var hasAttachment: Bool
     var isStreaming: Bool
     var isThinking: Bool
+
+    static func == (lhs: OverlayMessage, rhs: OverlayMessage) -> Bool {
+        lhs.id == rhs.id
+            && lhs.turnIndex == rhs.turnIndex
+            && lhs.role == rhs.role
+            && lhs.text == rhs.text
+            && (lhs.thumbnail === rhs.thumbnail)
+            && lhs.hasAttachment == rhs.hasAttachment
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.isThinking == rhs.isThinking
+    }
 }
 
 @MainActor
@@ -27,34 +39,36 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     @Published private(set) var modelName = ""
     @Published private(set) var conversationURL: URL?
     @Published private(set) var pendingImage: ComposerImage?
+    @Published private(set) var pendingImageThumbnail: NSImage?
     @Published private(set) var isUploadingImage = false
     @Published private(set) var speakingMessageID: String?
     @Published private(set) var isLoadingSpeech = false
     @Published var errorBanner: String?
 
-    private let home = URL(string: "https://gemini.google.com/app")!
+    private let home = GeminiPolicy.homeURL
     private let world = WKContentWorld.world(name: "miniGemOverlay")
     private let webView: WKWebView
     private let hostWindow: NSWindow
 
     private var hasLoadedOnce = false
+    private var overlayVisible = false
     private var preUploadTask: Task<Void, Never>?
+    private var preUploadCompleted = false
     private var sendTask: Task<Void, Never>?
     private var listenMonitorTask: Task<Void, Never>?
     private var autoListenTask: Task<Void, Never>?
     private var pendingAutoListenTurnIndex: Int?
     private var domReportsTTSPlaying = false
     private var queuedPreUploadImage: ComposerImage?
-    private var pendingUserThumbnails: [Int: Data] = [:]
+    private var pendingUserThumbnails: [Int: NSImage] = [:]
     private var pendingUserTexts: [Int: String] = [:]
     private var optimisticTurnCount = 0
-    private var optimisticUserTurn: OverlayMessage?
     private var awaitingFirstStreamResponse = false
 
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
-        config.applicationNameForUserAgent = "Version/18.4 Safari/605.1.15"
+        config.applicationNameForUserAgent = GeminiPolicy.safariUserAgentAppName
         // Allow Gemini's official Listen TTS audio to play cleanly without requiring a direct click inside the hidden WebView
         config.mediaTypesRequiringUserActionForPlayback = []
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 800), configuration: config)
@@ -81,14 +95,20 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
 
         super.init()
 
-        if let url = Bundle.main.url(forResource: "overlay-bridge", withExtension: "js"),
-           let source = try? String(contentsOf: url, encoding: .utf8) {
+        if let source = GeminiPolicy.loadBundledScript("overlay-bridge") {
             config.userContentController.addUserScript(
                 WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
             )
         }
-        config.userContentController.add(self, contentWorld: world, name: "overlayState")
+        config.userContentController.add(WeakScriptMessageHandler(self), contentWorld: world, name: "overlayState")
         webView.navigationDelegate = self
+    }
+
+    deinit {
+        preUploadTask?.cancel()
+        sendTask?.cancel()
+        listenMonitorTask?.cancel()
+        autoListenTask?.cancel()
     }
 
     var resolvedConversationURL: URL? {
@@ -111,7 +131,25 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         webView.load(URLRequest(url: home))
     }
 
+    func setOverlayActive(_ active: Bool) {
+        overlayVisible = active
+        guard hasLoadedOnce else { return }
+        let keepRunning = active || isGenerating || speakingMessageID != nil || isUploadingImage
+        Task { [weak self] in
+            _ = try? await self?.callBridge("set-active", payload: keepRunning)
+        }
+    }
+
     func reloadSession() {
+        stopListening()
+        preUploadTask?.cancel()
+        sendTask?.cancel()
+        autoListenTask?.cancel()
+        pendingAutoListenTurnIndex = nil
+        awaitingFirstStreamResponse = false
+        isGenerating = false
+        isUploadingImage = false
+        preUploadCompleted = false
         hasLoadedOnce = true
         errorBanner = nil
         webView.load(URLRequest(url: conversationURL ?? home))
@@ -119,13 +157,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
 
     func applyModelDefaults() {
         guard hasLoadedOnce else { return }
-        Task {
-            _ = try? await webView.callAsyncJavaScript(
-                "return await globalThis.miniGemOverlay?.('apply-defaults')",
-                arguments: [:],
-                in: nil,
-                contentWorld: world
-            )
+        Task { [weak self] in
+            _ = try? await self?.callBridge("apply-defaults")
         }
     }
 
@@ -140,11 +173,12 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         pendingUserThumbnails = [:]
         pendingUserTexts = [:]
         optimisticTurnCount = 0
-        optimisticUserTurn = nil
         awaitingFirstStreamResponse = false
         isGenerating = false
         conversationURL = nil
         pendingImage = image
+        pendingImageThumbnail = image.flatMap { Self.makeThumbnail(from: $0.data) }
+        preUploadCompleted = false
         isUploadingImage = image != nil
         queuedPreUploadImage = image
         hasLoadedOnce = true
@@ -155,9 +189,17 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         warmUpIfNeeded()
         errorBanner = nil
         pendingImage = image
+        pendingImageThumbnail = Self.makeThumbnail(from: image.data)
+        preUploadCompleted = false
         isUploadingImage = true
-        queuedPreUploadImage = nil
         preUploadTask?.cancel()
+
+        // Queue upload if the hidden Gemini page is still loading; didFinish will execute it
+        if webView.isLoading || !isReady {
+            queuedPreUploadImage = image
+            return
+        }
+        queuedPreUploadImage = nil
         preUploadTask = Task { [weak self] in
             guard let self else { return }
             await self.uploadImageToComposer(image)
@@ -168,6 +210,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         preUploadTask?.cancel()
         queuedPreUploadImage = nil
         pendingImage = nil
+        pendingImageThumbnail = nil
+        preUploadCompleted = false
         isUploadingImage = false
         Task { [weak self] in
             _ = try? await self?.callBridge("clear-attachment")
@@ -175,9 +219,13 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func send(prompt rawText: String, autoSpeakReply: Bool = false) {
+        guard !isGenerating else { return }
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let imageToSend = pendingImage
+        let thumbnailToSend = pendingImageThumbnail
+        let alreadyUploaded = preUploadCompleted
         guard !text.isEmpty || imageToSend != nil else { return }
+
         stopListening()
         autoListenTask?.cancel()
         warmUpIfNeeded()
@@ -188,8 +236,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         if !text.isEmpty {
             pendingUserTexts[userIndex] = text
         }
-        if let imageData = imageToSend?.data {
-            pendingUserThumbnails[userIndex] = imageData
+        if let thumbnailToSend {
+            pendingUserThumbnails[userIndex] = thumbnailToSend
         }
 
         let optimisticUser = OverlayMessage(
@@ -197,7 +245,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             turnIndex: userIndex,
             role: .user,
             text: text,
-            imageData: imageToSend?.data,
+            thumbnail: thumbnailToSend,
             hasAttachment: imageToSend != nil,
             isStreaming: false,
             isThinking: false
@@ -207,55 +255,77 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             turnIndex: userIndex,
             role: .assistant,
             text: "",
-            imageData: nil,
+            thumbnail: nil,
             hasAttachment: false,
             isStreaming: true,
             isThinking: true
         )
 
         optimisticTurnCount = messages.count
-        optimisticUserTurn = optimisticUser
         awaitingFirstStreamResponse = true
         messages.append(optimisticUser)
         messages.append(optimisticAssistant)
         isGenerating = true
         pendingImage = nil
+        pendingImageThumbnail = nil
+        preUploadCompleted = false
         isUploadingImage = false
         queuedPreUploadImage = nil
 
         sendTask?.cancel()
         sendTask = Task { [weak self] in
             guard let self else { return }
+            // Ensure active observation while sending & streaming
+            _ = try? await self.callBridge("set-active", payload: true)
+            // If WebView is still loading a brand-new chat, wait briefly before invoking the JS bridge
+            if self.webView.isLoading {
+                let deadline = ContinuousClock.now + .seconds(10)
+                while self.webView.isLoading && ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard !Task.isCancelled else { return }
+                }
+            }
+
             do {
                 var payload: [String: Any] = ["text": text]
                 if let imageToSend {
-                    payload["image"] = [
-                        "base64": imageToSend.data.base64EncodedString(),
-                        "name": imageToSend.name,
-                        "mimeType": imageToSend.mimeType,
-                    ]
+                    if alreadyUploaded {
+                        payload["hasPreUploadedImage"] = true
+                    } else {
+                        payload["image"] = await imageToSend.bridgePayloadAsync()
+                    }
                 }
+                guard !Task.isCancelled else { return }
                 let result = try await self.callBridge("send", payload: payload)
                 guard !Task.isCancelled else { return }
                 if result == "sign-in-required" {
+                    self.rollbackOptimisticTurn(userIndex: userIndex, restoredImage: imageToSend)
                     self.signedOut = true
-                    self.isGenerating = false
-                    self.awaitingFirstStreamResponse = false
-                    self.optimisticUserTurn = nil
                     self.errorBanner = "Sign in to Gemini in the main window to send messages."
                 } else if !result.isEmpty {
-                    self.isGenerating = false
-                    self.awaitingFirstStreamResponse = false
-                    self.optimisticUserTurn = nil
+                    self.rollbackOptimisticTurn(userIndex: userIndex, restoredImage: imageToSend)
                     self.errorBanner = result
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self.isGenerating = false
-                self.awaitingFirstStreamResponse = false
-                self.optimisticUserTurn = nil
+                self.rollbackOptimisticTurn(userIndex: userIndex, restoredImage: imageToSend)
                 self.errorBanner = "Couldn’t reach Gemini: \(error.localizedDescription)"
             }
+        }
+    }
+
+    private func rollbackOptimisticTurn(userIndex: Int, restoredImage: ComposerImage?) {
+        if awaitingFirstStreamResponse, messages.count >= optimisticTurnCount {
+            messages = Array(messages.prefix(optimisticTurnCount))
+        }
+        pendingUserTexts.removeValue(forKey: userIndex)
+        pendingUserThumbnails.removeValue(forKey: userIndex)
+        pendingAutoListenTurnIndex = nil
+        awaitingFirstStreamResponse = false
+        isGenerating = false
+        if let restoredImage, pendingImage == nil {
+            pendingImage = restoredImage
+            pendingImageThumbnail = Self.makeThumbnail(from: restoredImage.data)
         }
     }
 
@@ -263,10 +333,19 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         sendTask?.cancel()
         autoListenTask?.cancel()
         pendingAutoListenTurnIndex = nil
+        if awaitingFirstStreamResponse, messages.count >= optimisticTurnCount {
+            let userIndex = max(0, messages.prefix(optimisticTurnCount).filter { $0.role == .user }.count)
+            pendingUserTexts.removeValue(forKey: userIndex)
+            pendingUserThumbnails.removeValue(forKey: userIndex)
+            messages = Array(messages.prefix(optimisticTurnCount))
+        }
         awaitingFirstStreamResponse = false
         isGenerating = false
         Task { [weak self] in
             _ = try? await self?.callBridge("stop")
+            if let self, !self.overlayVisible {
+                _ = try? await self.callBridge("set-active", payload: false)
+            }
         }
     }
 
@@ -279,15 +358,27 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func startListening(for message: OverlayMessage) {
-        stopListening()
+        let hadPriorPlayback = speakingMessageID != nil || isLoadingSpeech || domReportsTTSPlaying
+        listenMonitorTask?.cancel()
+        listenMonitorTask = nil
         speakingMessageID = message.id
         isLoadingSpeech = true
+        domReportsTTSPlaying = false
+
         let targetID = message.id
         let turnIndex = message.turnIndex
 
         listenMonitorTask = Task { [weak self] in
             guard let self else { return }
+            // Serialize stopping prior playback before starting the new reply so stop-listen never kills the new audio
+            if hadPriorPlayback {
+                await self.webView.pauseAllMediaPlayback()
+                _ = try? await self.callBridge("stop-listen")
+                guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
+            }
+
             do {
+                _ = try? await self.callBridge("set-active", payload: true)
                 let err = try await self.callBridge("listen", payload: ["turnIndex": turnIndex])
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 if !err.isEmpty {
@@ -307,7 +398,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             var sawPlaying = false
             let loadDeadline = ContinuousClock.now + .seconds(12)
             while !Task.isCancelled, self.speakingMessageID == targetID {
-                try? await Task.sleep(for: .milliseconds(300))
+                try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 let playbackState = await self.webView.requestMediaPlaybackState()
                 let playingNow = (playbackState == .playing) || self.domReportsTTSPlaying
@@ -317,13 +408,14 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                         self.isLoadingSpeech = false
                     }
                 } else if sawPlaying {
-                    // Playback finished naturally
                     self.speakingMessageID = nil
                     self.isLoadingSpeech = false
+                    self.syncBridgeIdleState()
                     return
                 } else if ContinuousClock.now >= loadDeadline {
                     self.speakingMessageID = nil
                     self.isLoadingSpeech = false
+                    self.syncBridgeIdleState()
                     return
                 }
             }
@@ -341,16 +433,22 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         webView.pauseAllMediaPlayback(completionHandler: nil)
         Task { [weak self] in
             _ = try? await self?.callBridge("stop-listen")
+            self?.syncBridgeIdleState()
+        }
+    }
+
+    private func syncBridgeIdleState() {
+        guard !overlayVisible && !isGenerating && speakingMessageID == nil && !isUploadingImage else { return }
+        Task { [weak self] in
+            _ = try? await self?.callBridge("set-active", payload: false)
         }
     }
 
     private func uploadImageToComposer(_ image: ComposerImage) async {
         do {
-            let result = try await callBridge("attach", payload: [
-                "base64": image.data.base64EncodedString(),
-                "name": image.name,
-                "mimeType": image.mimeType,
-            ])
+            let payload = await image.bridgePayloadAsync()
+            guard !Task.isCancelled else { return }
+            let result = try await callBridge("attach", payload: payload)
             guard !Task.isCancelled else { return }
             isUploadingImage = false
             if result == "sign-in-required" {
@@ -358,6 +456,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 errorBanner = "Sign in to Gemini in the main window to attach screenshots."
             } else if !result.isEmpty {
                 errorBanner = result
+            } else {
+                preUploadCompleted = true
             }
         } catch {
             guard !Task.isCancelled else { return }
@@ -377,6 +477,11 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             in: nil,
             contentWorld: world
         ) as? String ?? ""
+    }
+
+    private static func makeThumbnail(from data: Data) -> NSImage? {
+        guard let image = NSImage(data: data) else { return nil }
+        return image
     }
 
     // MARK: - WKScriptMessageHandler
@@ -407,7 +512,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 turnIndex: turnIndex,
                 role: role,
                 text: text,
-                imageData: nil,
+                thumbnail: nil,
                 hasAttachment: hasAttachment,
                 isStreaming: isStreaming,
                 isThinking: isThinking
@@ -436,15 +541,15 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         modelName: String,
         domTurns: [OverlayMessage]
     ) {
-        self.signedOut = signedOut
-        self.isReady = ready
+        if self.signedOut != signedOut { self.signedOut = signedOut }
+        if self.isReady != ready { self.isReady = ready }
         self.domReportsTTSPlaying = ttsPlaying
-        if !modelName.isEmpty { self.modelName = modelName }
-        if !isNewChat, let url = URL(string: urlString), url.host == home.host {
+        if !modelName.isEmpty && self.modelName != modelName { self.modelName = modelName }
+        if !isNewChat, let url = URL(string: urlString), url.host == home.host, self.conversationURL != url {
             self.conversationURL = url
         }
 
-        // Attach local screenshot thumbnails & fallback prompt text onto matching user turns
+        // Attach pre-decoded local thumbnails & fallback prompt text onto matching user turns
         var userCounter = 0
         var enriched = domTurns.map { msg -> OverlayMessage in
             var copy = msg
@@ -453,7 +558,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                     copy.text = savedText
                 }
                 if let thumb = pendingUserThumbnails[userCounter] {
-                    copy.imageData = thumb
+                    copy.thumbnail = thumb
                 }
                 userCounter += 1
             }
@@ -464,25 +569,24 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         if awaitingFirstStreamResponse {
             if enriched.count > optimisticTurnCount {
                 awaitingFirstStreamResponse = false
-                optimisticUserTurn = nil
-                // If DOM shows the user turn but Gemini hasn't inserted the model-response yet, keep a thinking bubble
                 if enriched.last?.role == .user {
                     enriched.append(OverlayMessage(
                         id: "pending-thinking-\(enriched.count)",
                         turnIndex: enriched.last?.turnIndex ?? 0,
                         role: .assistant,
                         text: "",
-                        imageData: nil,
+                        thumbnail: nil,
                         hasAttachment: false,
                         isStreaming: true,
                         isThinking: true
                     ))
                 }
-                messages = enriched
-                isGenerating = generating || (enriched.last?.isThinking == true)
+                if messages != enriched { messages = enriched }
+                let stillBusy = generating || (enriched.last?.isThinking == true)
+                if isGenerating != stillBusy { isGenerating = stillBusy }
+                maybeTriggerAutoListen(generating: stillBusy)
             } else {
-                // Keep optimistic bubbles visible until Gemini commits the user turn to DOM
-                isGenerating = true
+                if !isGenerating { isGenerating = true }
             }
             return
         }
@@ -494,34 +598,53 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                     turnIndex: enriched.last?.turnIndex ?? 0,
                     role: .assistant,
                     text: "",
-                    imageData: nil,
+                    thumbnail: nil,
                     hasAttachment: false,
                     isStreaming: true,
                     isThinking: true
                 ))
             }
-            messages = enriched
+            if messages != enriched { messages = enriched }
         }
-        isGenerating = generating
-
-        // Auto-read reply via Gemini's official Listen feature once a voice-entered turn finishes generating
-        if let expectedTurn = pendingAutoListenTurnIndex,
-           !generating,
-           let reply = messages.last(where: { $0.role == .assistant && $0.turnIndex == expectedTurn && !$0.isStreaming && !$0.isThinking && !$0.text.isEmpty }) {
-            pendingAutoListenTurnIndex = nil
-            autoListenTask?.cancel()
-            autoListenTask = Task { [weak self] in
-                // Brief settle so Gemini finishes mounting the reply's 3-dot action footer
-                try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled else { return }
-                self?.startListening(for: reply)
+        if isGenerating != generating {
+            isGenerating = generating
+            if !generating {
+                syncBridgeIdleState()
             }
+        }
+        maybeTriggerAutoListen(generating: generating)
+    }
+
+    private func maybeTriggerAutoListen(generating: Bool) {
+        guard let expectedTurn = pendingAutoListenTurnIndex,
+              !generating,
+              let reply = messages.last(where: {
+                  $0.role == .assistant && $0.turnIndex == expectedTurn && !$0.isStreaming && !$0.isThinking && !$0.text.isEmpty
+              }) else {
+            return
+        }
+        pendingAutoListenTurnIndex = nil
+        autoListenTask?.cancel()
+        autoListenTask = Task { [weak self] in
+            // Brief settle so Gemini finishes mounting the reply's 3-dot action footer
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.startListening(for: reply)
         }
     }
 
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView.url?.host == home.host else {
+            if let host = webView.url?.host?.lowercased(), host.hasPrefix("accounts.google.") {
+                signedOut = true
+                isUploadingImage = false
+                queuedPreUploadImage = nil
+            }
+            return
+        }
+
         if let image = queuedPreUploadImage {
             queuedPreUploadImage = nil
             preUploadTask?.cancel()
@@ -530,9 +653,29 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 await self.uploadImageToComposer(image)
             }
         }
+        let keepRunning = overlayVisible || isGenerating || speakingMessageID != nil || isUploadingImage
         Task { [weak self] in
+            _ = try? await self?.callBridge("set-active", payload: keepRunning)
             _ = try? await self?.callBridge("snapshot")
         }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleNavigationError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleNavigationError(error)
+    }
+
+    private func handleNavigationError(_ error: Error) {
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
+            return
+        }
+        isUploadingImage = false
+        queuedPreUploadImage = nil
+        errorBanner = "Couldn’t connect to Gemini: \(error.localizedDescription)"
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -540,7 +683,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             decisionHandler(.allow)
             return
         }
-        if url.scheme == "https", ["gemini.google.com", "accounts.google.com", "consent.google.com"].contains(url.host) {
+        if GeminiPolicy.isGoogleAuthURL(url) {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)

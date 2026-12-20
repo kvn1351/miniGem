@@ -1,43 +1,6 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Native macOS Liquid Glass Container (macOS 26+ NSGlassEffectView with macOS 14-15 fallback)
-
-struct LiquidGlassBackdrop: NSViewRepresentable {
-    var cornerRadius: CGFloat = 26
-    var tint: NSColor? = nil
-    var clearStyle: Bool = false
-
-    func makeNSView(context: Context) -> NSView {
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.style = clearStyle ? .clear : .regular
-            glass.cornerRadius = cornerRadius
-            glass.tintColor = tint
-            return glass
-        } else {
-            let vfx = NSVisualEffectView()
-            vfx.material = .hudWindow
-            vfx.blendingMode = .behindWindow
-            vfx.state = .active
-            vfx.wantsLayer = true
-            vfx.layer?.cornerRadius = cornerRadius
-            vfx.layer?.masksToBounds = true
-            return vfx
-        }
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        if #available(macOS 26.0, *), let glass = view as? NSGlassEffectView {
-            glass.style = clearStyle ? .clear : .regular
-            glass.cornerRadius = cornerRadius
-            glass.tintColor = tint
-        } else {
-            view.layer?.cornerRadius = cornerRadius
-        }
-    }
-}
-
 // MARK: - Main Window Native Translucent Sidebar Backdrop
 
 final class MainWindowBackdropView: NSView {
@@ -62,7 +25,7 @@ final class MainWindowBackdropView: NSView {
             let vfx = NSVisualEffectView(frame: bounds)
             vfx.material = .hudWindow
             vfx.blendingMode = .behindWindow
-            vfx.state = .active
+            vfx.state = .followsWindowActiveState
             vfx.autoresizingMask = [.width, .height]
             addSubview(vfx)
             fallbackVibrancy = vfx
@@ -88,12 +51,6 @@ final class MainWindowBackdropView: NSView {
                 : NSColor.white.withAlphaComponent(0.24)
         }
     }
-
-    override func layout() {
-        super.layout()
-        glassView?.frame = bounds
-        fallbackVibrancy?.frame = bounds
-    }
 }
 
 // MARK: - Siri / Apple Intelligence Iridescent Glow Border
@@ -106,7 +63,8 @@ struct SiriGlowOverlay: View {
     }
 
     let mode: Mode
-    let audioLevel: CGFloat
+    @ObservedObject var levelMeter: AudioLevelMeter
+    var isVisible: Bool = true
     var cornerRadius: CGFloat = 26
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -130,42 +88,48 @@ struct SiriGlowOverlay: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(paused: mode == .idle || reduceMotion)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let angle = reduceMotion ? 0 : (t * (mode == .listening ? 125 : 58)).truncatingRemainder(dividingBy: 360)
-            let clamped = min(max(audioLevel, 0), 1)
-            let colors = mode == .listening ? Self.siriColors : Self.geminiColors
-            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if mode != .idle && isVisible {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let speed: Double = mode == .listening ? 125 : 58
+                // Independent modulo-360 phases prevent the counter-rotating aura from snapping on wrap
+                let rimAngle = reduceMotion ? 0 : (t * speed).truncatingRemainder(dividingBy: 360)
+                let auraAngle = reduceMotion ? 0 : -(t * speed * 0.65).truncatingRemainder(dividingBy: 360)
+                let clamped = mode == .listening ? min(max(levelMeter.level, 0), 1) : 0
+                let colors = mode == .listening ? Self.siriColors : Self.geminiColors
+                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-            ZStack {
-                // Inward-blooming Apple Intelligence edge aura clipped cleanly to the glass corner radius
-                shape
-                    .strokeBorder(
-                        AngularGradient(colors: colors, center: .center, angle: .degrees(-angle * 0.65)),
-                        lineWidth: mode == .listening ? (12 + clamped * 16) : 9
-                    )
-                    .blur(radius: mode == .listening ? (12 + clamped * 8) : 10)
-                    .opacity(mode == .idle ? 0 : (mode == .listening ? (0.34 + clamped * 0.34) : 0.22))
+                ZStack {
+                    // Fixed blur radius + opacity/width modulation avoids per-frame blur kernel rebuilds
+                    shape
+                        .strokeBorder(
+                            AngularGradient(colors: colors, center: .center, angle: .degrees(auraAngle)),
+                            lineWidth: mode == .listening ? (12 + clamped * 14) : 9
+                        )
+                        .blur(radius: 12)
+                        .opacity(mode == .listening ? (0.34 + clamped * 0.36) : 0.22)
 
-                // Crisp luminous Liquid Glass bezel rim
-                shape
-                    .strokeBorder(
-                        AngularGradient(colors: colors, center: .center, angle: .degrees(angle)),
-                        lineWidth: mode == .listening ? (2.2 + clamped * 1.4) : 1.5
-                    )
-                    .opacity(mode == .idle ? 0 : (mode == .listening ? 0.96 : 0.68))
+                    // Crisp luminous Liquid Glass bezel rim
+                    shape
+                        .strokeBorder(
+                            AngularGradient(colors: colors, center: .center, angle: .degrees(rimAngle)),
+                            lineWidth: mode == .listening ? (2.2 + clamped * 1.4) : 1.5
+                        )
+                        .opacity(mode == .listening ? 0.96 : 0.68)
+                }
+                .clipShape(shape)
             }
-            .clipShape(shape)
-            .animation(.easeOut(duration: 0.18), value: mode)
+            .allowsHitTesting(false)
+            .transition(.opacity.animation(.easeOut(duration: 0.18)))
         }
-        .allowsHitTesting(false)
     }
 }
 
 // MARK: - Siri Reactive Audio Waveform
 
 struct SiriWaveformBars: View {
-    let audioLevel: CGFloat
+    @ObservedObject var levelMeter: AudioLevelMeter
+    var isVisible: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let barCount = 5
@@ -178,13 +142,13 @@ struct SiriWaveformBars: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !isVisible)) { timeline in
             waveformRow(time: timeline.date.timeIntervalSinceReferenceDate)
         }
     }
 
     private func waveformRow(time t: TimeInterval) -> some View {
-        let level = Double(min(max(audioLevel, 0.06), 1.0))
+        let level = Double(min(max(levelMeter.level, 0.06), 1.0))
         return HStack(spacing: 3) {
             ForEach(0..<barCount, id: \.self) { idx in
                 Capsule()

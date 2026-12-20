@@ -1,272 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
-
-final class ImageDropContainerView: NSView {
-    var onDragStateChanged: ((Bool) -> Void)?
-    var onImageDropped: ((ComposerImage) -> Void)?
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        registerForDraggedTypes([
-            .fileURL,
-            .png,
-            .tiff,
-            NSPasteboard.PasteboardType("public.jpeg"),
-            NSPasteboard.PasteboardType("public.heic"),
-            NSPasteboard.PasteboardType("public.image"),
-            NSPasteboard.PasteboardType("org.webmproject.webp"),
-            NSPasteboard.PasteboardType("com.compuserve.gif"),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let canAccept = ComposerImage.canReadImage(from: sender.draggingPasteboard)
-        onDragStateChanged?(canAccept)
-        return canAccept ? .copy : []
-    }
-
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        ComposerImage.canReadImage(from: sender.draggingPasteboard) ? .copy : []
-    }
-
-    override func draggingExited(_ sender: NSDraggingInfo?) {
-        onDragStateChanged?(false)
-    }
-
-    override func draggingEnded(_ sender: NSDraggingInfo) {
-        onDragStateChanged?(false)
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        onDragStateChanged?(false)
-        guard let image = ComposerImage.fromPasteboard(sender.draggingPasteboard) else { return false }
-        onImageDropped?(image)
-        return true
-    }
-}
-
-final class FloatingAssistantPanel: NSPanel {
-    var onEscape: (() -> Void)?
-    var onPasteImage: ((ComposerImage) -> Bool)?
-    var onPasteText: ((String) -> Void)?
-    var onNewChatShortcut: (() -> Void)?
-    var onOpenInMainShortcut: (() -> Void)?
-    var onToggleThemeShortcut: (() -> Void)?
-    var onOpenSettingsShortcut: (() -> Void)?
-    var matchesToggleThemeEvent: ((NSEvent) -> Bool)?
-
-    private var dragStartMouse: NSPoint?
-    private var dragStartOrigin: NSPoint = .zero
-    private var isDraggingWindow = false
-    private var isSnappedToCenter = false
-
-    private let centerSnapEnterDistance: CGFloat = 14
-    private let centerSnapExitDistance: CGFloat = 22
-    private let dragActivationThreshold: CGFloat = 3.5
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
-
-    override func cancelOperation(_ sender: Any?) {
-        onEscape?()
-    }
-
-    private func horizontalCenterOriginX(for proposedOrigin: NSPoint) -> CGFloat? {
-        let probe = NSPoint(x: proposedOrigin.x + frame.width / 2, y: proposedOrigin.y + frame.height / 2)
-        guard let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(probe) }) ?? screen ?? NSScreen.main else {
-            return nil
-        }
-        return round(targetScreen.visibleFrame.midX - frame.width / 2)
-    }
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown {
-            if event.keyCode == 53 {
-                onEscape?()
-                return
-            }
-            if handleCommandKeyEvent(event) {
-                return
-            }
-        }
-
-        switch event.type {
-        case .leftMouseDown:
-            let hitView = contentView?.hitTest(event.locationInWindow)
-            let isTextOrScroll = (hitView is NSText) || (hitView is NSControl) || (hitView?.enclosingScrollView != nil)
-            if !isTextOrScroll {
-                dragStartMouse = NSEvent.mouseLocation
-                dragStartOrigin = frame.origin
-                isDraggingWindow = false
-                if let centerX = horizontalCenterOriginX(for: frame.origin) {
-                    isSnappedToCenter = abs(frame.origin.x - centerX) <= 1.5
-                } else {
-                    isSnappedToCenter = false
-                }
-            } else {
-                dragStartMouse = nil
-                isDraggingWindow = false
-                isSnappedToCenter = false
-            }
-            super.sendEvent(event)
-            return
-
-        case .leftMouseDragged:
-            if let startMouse = dragStartMouse {
-                let currentMouse = NSEvent.mouseLocation
-                let dx = currentMouse.x - startMouse.x
-                let dy = currentMouse.y - startMouse.y
-                if !isDraggingWindow && hypot(dx, dy) >= dragActivationThreshold {
-                    isDraggingWindow = true
-                }
-                if isDraggingWindow {
-                    let rawOrigin = NSPoint(x: dragStartOrigin.x + dx, y: dragStartOrigin.y + dy)
-                    var targetX = round(rawOrigin.x)
-                    if let centerX = horizontalCenterOriginX(for: rawOrigin) {
-                        let dist = abs(rawOrigin.x - centerX)
-                        if isSnappedToCenter {
-                            if dist > centerSnapExitDistance {
-                                isSnappedToCenter = false
-                            } else {
-                                targetX = centerX
-                            }
-                        } else if dist <= centerSnapEnterDistance {
-                            isSnappedToCenter = true
-                            targetX = centerX
-                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-                        }
-                    }
-                    setFrameOrigin(NSPoint(x: targetX, y: round(rawOrigin.y)))
-                    return
-                }
-            }
-            super.sendEvent(event)
-            return
-
-        case .leftMouseUp:
-            let wasDragging = isDraggingWindow
-            dragStartMouse = nil
-            isDraggingWindow = false
-            isSnappedToCenter = false
-            if wasDragging {
-                return
-            }
-            super.sendEvent(event)
-            return
-
-        default:
-            super.sendEvent(event)
-        }
-    }
-
-    @objc func paste(_ sender: Any?) {
-        _ = performOverlayPaste()
-    }
-
-    @objc func pasteAsPlainText(_ sender: Any?) {
-        _ = performOverlayPaste()
-    }
-
-    @discardableResult
-    func performOverlayPaste() -> Bool {
-        if let image = ComposerImage.fromClipboard(.general), onPasteImage?(image) == true {
-            return true
-        }
-        if let textView = firstResponder as? NSTextView, textView.isEditable {
-            let before = textView.string
-            textView.pasteAsPlainText(self)
-            if textView.string == before,
-               let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
-                textView.insertText(text, replacementRange: textView.selectedRange())
-            }
-            return true
-        }
-        if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
-            onPasteText?(text)
-            return true
-        }
-        return sendToResponderChain(#selector(NSText.paste(_:)))
-    }
-
-    private func sendToResponderChain(_ selector: Selector) -> Bool {
-        var responder = firstResponder
-        while let current = responder {
-            if current !== self && current.responds(to: selector) {
-                current.perform(selector, with: self)
-                return true
-            }
-            responder = current.nextResponder
-        }
-        return NSApp.sendAction(selector, to: nil, from: self)
-    }
-
-    private func handleCommandKeyEvent(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown else { return false }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard !flags.isEmpty else { return false }
-        let chars = event.charactersIgnoringModifiers?.lowercased()
-
-        if matchesToggleThemeEvent?(event) == true {
-            onToggleThemeShortcut?()
-            return true
-        }
-
-        if flags == .command {
-            switch chars {
-            case "v":
-                return performOverlayPaste()
-            case "c":
-                return sendToResponderChain(#selector(NSText.copy(_:)))
-            case "x":
-                return sendToResponderChain(#selector(NSText.cut(_:)))
-            case "a":
-                return sendToResponderChain(#selector(NSText.selectAll(_:)))
-            case "z":
-                if let tv = firstResponder as? NSTextView, let um = tv.undoManager, um.canUndo {
-                    um.undo()
-                    return true
-                }
-                return sendToResponderChain(Selector(("undo:")))
-            case "n":
-                onNewChatShortcut?()
-                return true
-            case "o":
-                onOpenInMainShortcut?()
-                return true
-            case ",":
-                onOpenSettingsShortcut?()
-                return true
-            case "w":
-                onEscape?()
-                return true
-            default:
-                return false
-            }
-        } else if flags == [.command, .shift] {
-            if chars == "v" {
-                return performOverlayPaste()
-            }
-            if chars == "z" {
-                if let tv = firstResponder as? NSTextView, let um = tv.undoManager, um.canRedo {
-                    um.redo()
-                    return true
-                }
-                return sendToResponderChain(Selector(("redo:")))
-            }
-        }
-        return false
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if handleCommandKeyEvent(event) {
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-}
 
 @MainActor
 final class QuickOverlayController: ObservableObject {
@@ -275,7 +8,9 @@ final class QuickOverlayController: ObservableObject {
 
     @Published var draftText = ""
     @Published var isDarkMode = true
+    @Published var isPanelVisible = false
     @Published var isDraggingImage = false
+    @Published var themeShortcutHint: String? = KeyCombo.toggleThemeDefault.displayString
     @Published private var focusTrigger = 0
     @Published private var composerID = UUID()
 
@@ -292,6 +27,7 @@ final class QuickOverlayController: ObservableObject {
     private let panelWidth: CGFloat = 580
     private var currentHeight: CGFloat = 74
     private var hasPositionedOnce = false
+    private var isImagePickerOpen = false
     private var previousApp: NSRunningApplication?
     private var usedVoiceForDraft = false
 
@@ -363,17 +99,11 @@ final class QuickOverlayController: ObservableObject {
         host.frame = initialBounds
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
-        host.layer?.cornerRadius = 26
-        host.layer?.cornerCurve = .continuous
-        host.layer?.masksToBounds = true
 
         let dropContainer = ImageDropContainerView(frame: initialBounds)
         dropContainer.autoresizingMask = [.width, .height]
         dropContainer.wantsLayer = true
         dropContainer.layer?.backgroundColor = NSColor.clear.cgColor
-        dropContainer.layer?.cornerRadius = 26
-        dropContainer.layer?.cornerCurve = .continuous
-        dropContainer.layer?.masksToBounds = true
         dropContainer.addSubview(host)
         dropContainer.onDragStateChanged = { [weak self] active in
             self?.isDraggingImage = active
@@ -382,14 +112,13 @@ final class QuickOverlayController: ObservableObject {
             self?.attachImage(image)
         }
 
-        // Use NSGlassEffectView directly as the NSPanel's root contentView on macOS 26+
-        // so Liquid Glass provides native refraction, rim, and shadow with zero outer window-border artifact.
+        // Single outer Liquid Glass / vibrancy mask handles the 26pt continuous corner clip cleanly
         if #available(macOS 26.0, *) {
             panel.hasShadow = false
             let glass = NSGlassEffectView(frame: initialBounds)
             glass.style = .regular
             glass.cornerRadius = 26
-            glass.tintColor = NSColor.white.withAlphaComponent(0.54)
+            glass.tintColor = NSColor(white: 0.14, alpha: 0.34)
             glass.wantsLayer = true
             glass.layer?.backgroundColor = NSColor.clear.cgColor
             glass.layer?.cornerRadius = 26
@@ -431,6 +160,8 @@ final class QuickOverlayController: ObservableObject {
     }
 
     func pickImageFromDisk() {
+        guard !isImagePickerOpen else { return }
+        isImagePickerOpen = true
         let openPanel = NSOpenPanel()
         openPanel.canChooseFiles = true
         openPanel.canChooseDirectories = false
@@ -441,10 +172,14 @@ final class QuickOverlayController: ObservableObject {
         openPanel.begin { [weak self] response in
             Task { @MainActor in
                 guard let self else { return }
-                if response == .OK, let url = openPanel.url, let image = ComposerImage.fromFileURL(url) {
+                self.isImagePickerOpen = false
+                if response == .OK, let url = openPanel.url,
+                   let image = await ComposerImage.fromFileURLAsync(url) {
                     self.attachImage(image)
                 }
-                self.panel.makeKeyAndOrderFront(nil)
+                if self.panel.isVisible {
+                    self.panel.makeKeyAndOrderFront(nil)
+                }
             }
         }
     }
@@ -475,6 +210,8 @@ final class QuickOverlayController: ObservableObject {
         engine.warmUpIfNeeded()
         rememberPreviousApp()
         positionOnActiveScreenIfNeeded()
+        isPanelVisible = true
+        engine.setOverlayActive(true)
         activatePanelOnly()
         focusTrigger += 1
     }
@@ -488,6 +225,8 @@ final class QuickOverlayController: ObservableObject {
         rememberPreviousApp()
         hasPositionedOnce = false
         positionOnActiveScreenIfNeeded()
+        isPanelVisible = true
+        engine.setOverlayActive(true)
         activatePanelOnly()
         focusTrigger += 1
     }
@@ -502,7 +241,7 @@ final class QuickOverlayController: ObservableObject {
         panel.makeMain()
         if wasInactive {
             NSRunningApplication.current.activate(options: [])
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
                 self?.onDidActivateOverlayOnly?()
             }
         }
@@ -526,6 +265,7 @@ final class QuickOverlayController: ObservableObject {
     }
 
     func submit() {
+        guard !engine.isGenerating else { return }
         let shouldAutoSpeak = usedVoiceForDraft || speech.isListening
         if speech.isListening {
             speech.stop()
@@ -533,7 +273,7 @@ final class QuickOverlayController: ObservableObject {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || engine.pendingImage != nil else { return }
 
-        // Clear immediately and reset field editor so macOS NSTextField never leaves the submitted text selected
+        // Clear synchronously and reset composerID so macOS NSTextField never leaves submitted text selected
         draftText = ""
         usedVoiceForDraft = false
         if let editor = panel.firstResponder as? NSText {
@@ -541,12 +281,7 @@ final class QuickOverlayController: ObservableObject {
         }
         composerID = UUID()
         engine.send(prompt: text, autoSpeakReply: shouldAutoSpeak)
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.draftText = ""
-            self.focusTrigger += 1
-        }
+        focusTrigger += 1
     }
 
     func openCurrentThreadInMain() {
@@ -572,7 +307,9 @@ final class QuickOverlayController: ObservableObject {
     func hide(restorePreviousApp: Bool = true) {
         speech.stop()
         engine.stopListening()
+        isPanelVisible = false
         panel.orderOut(nil)
+        engine.setOverlayActive(false)
         if restorePreviousApp, let app = previousApp, app != NSRunningApplication.current, !app.isTerminated {
             app.activate()
         }
@@ -610,7 +347,7 @@ final class QuickOverlayController: ObservableObject {
         }
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.22
+            ctx.duration = 0.20
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().setFrame(nextFrame, display: true)
         }
@@ -619,14 +356,15 @@ final class QuickOverlayController: ObservableObject {
     private func positionOnActiveScreenIfNeeded() {
         let screen = activeScreen()
         guard let visible = screen?.visibleFrame else { return }
-        if !hasPositionedOnce || !panel.isVisible {
-            let x = round(visible.midX - panelWidth / 2)
-            // Anchor top edge cleanly in upper-middle (Spotlight-style) so thread grows smoothly downward
-            let topY = round(visible.maxY - min(180, visible.height * 0.20))
-            let y = max(visible.minY + 24, topY - currentHeight)
-            panel.setFrame(NSRect(x: x, y: y, width: panelWidth, height: currentHeight), display: true)
-            hasPositionedOnce = true
+        // Preserve user's dragged position if it's still cleanly on the active display; otherwise center Spotlight-style
+        if hasPositionedOnce && visible.intersects(panel.frame.insetBy(dx: 40, dy: 20)) {
+            return
         }
+        let x = round(visible.midX - panelWidth / 2)
+        let topY = round(visible.maxY - min(180, visible.height * 0.20))
+        let y = max(visible.minY + 24, topY - currentHeight)
+        panel.setFrame(NSRect(x: x, y: y, width: panelWidth, height: currentHeight), display: true)
+        hasPositionedOnce = true
     }
 
     private func activeScreen() -> NSScreen? {
@@ -648,7 +386,9 @@ private struct QuickOverlayHostView: View {
             focusTrigger: controller.currentFocusTrigger,
             composerID: controller.currentComposerID,
             isDarkMode: controller.isDarkMode,
+            isPanelVisible: controller.isPanelVisible,
             isDraggingImage: controller.isDraggingImage,
+            themeShortcutHint: controller.themeShortcutHint,
             onSubmit: { controller.submit() },
             onToggleVoice: { controller.toggleVoice() },
             onToggleListen: { msg in controller.engine.toggleListen(for: msg) },

@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import Foundation
 
-struct KeyCombo: Codable, Equatable, Hashable {
+struct KeyCombo: Codable, Equatable, Hashable, Sendable {
     var keyCode: UInt32
     var carbonModifiers: UInt32
 
@@ -16,14 +16,33 @@ struct KeyCombo: Codable, Equatable, Hashable {
         self.carbonModifiers = carbonModifiers
     }
 
-    init?(event: NSEvent) {
+    init?(event: NSEvent, requireNonShiftModifier: Bool = false) {
         let keyCode = UInt32(event.keyCode)
         if Self.isModifierKeyCode(keyCode) { return nil }
         let mods = Self.carbonModifiers(from: event.modifierFlags)
+        let isFn = Self.isFunctionKeyCode(keyCode)
         // Require at least one modifier unless it's a function key (F1–F20)
-        if mods == 0 && !Self.isFunctionKeyCode(keyCode) { return nil }
+        if mods == 0 && !isFn { return nil }
+        // Global shortcuts must not be Shift-only (e.g. Shift+A) or bare Escape
+        if requireNonShiftModifier && !isFn {
+            let primaryMods = mods & ~UInt32(shiftKey)
+            if primaryMods == 0 { return nil }
+        }
+        if Int(keyCode) == kVK_Escape && mods == 0 { return nil }
         self.keyCode = keyCode
         self.carbonModifiers = mods
+    }
+
+    /// Standard macOS app shortcuts that must not be overwritten by custom bindings.
+    var isReservedSystemEditShortcut: Bool {
+        guard carbonModifiers == UInt32(cmdKey) else { return false }
+        switch Int(keyCode) {
+        case kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_H, kVK_ANSI_Comma,
+             kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_A, kVK_ANSI_Z:
+            return true
+        default:
+            return false
+        }
     }
 
     var modifierFlags: NSEvent.ModifierFlags {
@@ -176,16 +195,42 @@ struct KeyCombo: Codable, Equatable, Hashable {
     }
 
     static func menuEquivalent(for keyCode: UInt32) -> String {
+        func fn(_ scalar: Int) -> String { String(UnicodeScalar(scalar)!) }
         switch Int(keyCode) {
         case kVK_Space: return " "
         case kVK_Return: return "\r"
         case kVK_Tab: return "\t"
         case kVK_Delete: return "\u{08}"
+        case kVK_ForwardDelete: return fn(NSDeleteFunctionKey)
         case kVK_Escape: return "\u{1B}"
-        case kVK_UpArrow: return String(UnicodeScalar(NSUpArrowFunctionKey)!)
-        case kVK_DownArrow: return String(UnicodeScalar(NSDownArrowFunctionKey)!)
-        case kVK_LeftArrow: return String(UnicodeScalar(NSLeftArrowFunctionKey)!)
-        case kVK_RightArrow: return String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        case kVK_UpArrow: return fn(NSUpArrowFunctionKey)
+        case kVK_DownArrow: return fn(NSDownArrowFunctionKey)
+        case kVK_LeftArrow: return fn(NSLeftArrowFunctionKey)
+        case kVK_RightArrow: return fn(NSRightArrowFunctionKey)
+        case kVK_Home: return fn(NSHomeFunctionKey)
+        case kVK_End: return fn(NSEndFunctionKey)
+        case kVK_PageUp: return fn(NSPageUpFunctionKey)
+        case kVK_PageDown: return fn(NSPageDownFunctionKey)
+        case kVK_F1: return fn(NSF1FunctionKey)
+        case kVK_F2: return fn(NSF2FunctionKey)
+        case kVK_F3: return fn(NSF3FunctionKey)
+        case kVK_F4: return fn(NSF4FunctionKey)
+        case kVK_F5: return fn(NSF5FunctionKey)
+        case kVK_F6: return fn(NSF6FunctionKey)
+        case kVK_F7: return fn(NSF7FunctionKey)
+        case kVK_F8: return fn(NSF8FunctionKey)
+        case kVK_F9: return fn(NSF9FunctionKey)
+        case kVK_F10: return fn(NSF10FunctionKey)
+        case kVK_F11: return fn(NSF11FunctionKey)
+        case kVK_F12: return fn(NSF12FunctionKey)
+        case kVK_F13: return fn(NSF13FunctionKey)
+        case kVK_F14: return fn(NSF14FunctionKey)
+        case kVK_F15: return fn(NSF15FunctionKey)
+        case kVK_F16: return fn(NSF16FunctionKey)
+        case kVK_F17: return fn(NSF17FunctionKey)
+        case kVK_F18: return fn(NSF18FunctionKey)
+        case kVK_F19: return fn(NSF19FunctionKey)
+        case kVK_F20: return fn(NSF20FunctionKey)
         default:
             let lbl = label(for: keyCode)
             return lbl.count == 1 ? lbl.lowercased() : ""
@@ -193,7 +238,7 @@ struct KeyCombo: Codable, Equatable, Hashable {
     }
 }
 
-enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
+enum ShortcutAction: String, CaseIterable, Identifiable, Codable, Sendable {
     case toggleOverlay
     case screenshotArea
     case screenshotActiveApp
@@ -251,24 +296,26 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
 final class ShortcutStore: ObservableObject {
     private static let storageKey = "miniGem.shortcuts.v1"
 
-    private struct StoredEntry: Codable {
+    private struct StoredEntry: Codable, Equatable {
         var combo: KeyCombo?
     }
 
-    @Published private(set) var bindings: [ShortcutAction: KeyCombo?] = [:]
+    private let defaults: UserDefaults
+    @Published private var entries: [ShortcutAction: StoredEntry] = [:]
     @Published var conflicts: [ShortcutAction: String] = [:]
     @Published var recordingAction: ShortcutAction? = nil
 
     var onBindingsChanged: (() -> Void)?
     var onRecordingStateChanged: ((Bool) -> Void)?
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         load()
     }
 
     func combo(for action: ShortcutAction) -> KeyCombo? {
-        if let stored = bindings[action] {
-            return stored
+        if let stored = entries[action] {
+            return stored.combo
         }
         return action.defaultCombo
     }
@@ -282,11 +329,11 @@ final class ShortcutStore: ObservableObject {
         if let combo {
             for other in ShortcutAction.allCases where other != action {
                 if self.combo(for: other) == combo {
-                    bindings[other] = Optional<KeyCombo>.none
+                    entries[other] = StoredEntry(combo: nil)
                 }
             }
         }
-        bindings[action] = combo
+        entries[action] = StoredEntry(combo: combo)
         save()
         onBindingsChanged?()
     }
@@ -297,7 +344,7 @@ final class ShortcutStore: ObservableObject {
 
     func resetAll() {
         for action in ShortcutAction.allCases {
-            bindings[action] = action.defaultCombo
+            entries[action] = StoredEntry(combo: action.defaultCombo)
         }
         save()
         onBindingsChanged?()
@@ -323,15 +370,15 @@ final class ShortcutStore: ObservableObject {
 
     private func load() {
         for action in ShortcutAction.allCases {
-            bindings[action] = action.defaultCombo
+            entries[action] = StoredEntry(combo: action.defaultCombo)
         }
-        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
+        guard let data = defaults.data(forKey: Self.storageKey),
               let decoded = try? JSONDecoder().decode([String: StoredEntry].self, from: data) else {
             return
         }
         for (raw, entry) in decoded {
             if let action = ShortcutAction(rawValue: raw) {
-                bindings[action] = entry.combo
+                entries[action] = entry
             }
         }
     }
@@ -342,7 +389,7 @@ final class ShortcutStore: ObservableObject {
             payload[action.rawValue] = StoredEntry(combo: combo(for: action))
         }
         if let data = try? JSONEncoder().encode(payload) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+            defaults.set(data, forKey: Self.storageKey)
         }
     }
 }

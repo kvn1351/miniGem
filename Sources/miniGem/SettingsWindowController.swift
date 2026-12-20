@@ -13,7 +13,7 @@ private final class SettingsModalWindow: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.type == .keyDown {
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
                 if shouldDismissOnEscape?() ?? true {
                     close()
@@ -32,6 +32,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private var window: SettingsModalWindow?
     private var keyMonitor: Any?
+    private var refreshTask: Task<Void, Never>?
 
     init(store: SettingsStore, shortcuts: ShortcutStore) {
         self.store = store
@@ -39,27 +40,31 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
+    deinit {
+        refreshTask?.cancel()
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+    }
+
     var isVisible: Bool {
         window?.isVisible ?? false
     }
 
+    var isKeyWindow: Bool {
+        window?.isKeyWindow ?? false
+    }
+
     func show(relativeTo parentWindow: NSWindow?, initialTab: SettingsTab? = nil) {
         if let initialTab {
+            shortcuts.setRecording(nil)
             store.selectedTab = initialTab
         }
         let win = ensureWindow()
         win.appearance = NSApp.appearance
 
         if !win.isVisible {
-            if let parentWindow, parentWindow.isVisible {
-                let pf = parentWindow.frame
-                let wf = win.frame
-                let x = round(pf.midX - wf.width / 2)
-                let y = round(pf.midY - wf.height / 2)
-                win.setFrameOrigin(NSPoint(x: x, y: y))
-            } else {
-                win.center()
-            }
+            win.centerClamped(relativeTo: parentWindow)
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -67,29 +72,26 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         installKeyMonitorIfNeeded()
 
-        Task { [weak self] in
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
             guard let self else { return }
-            // Fast hydration of current saved preferences first, then fetch live model picker options
-            await self.store.refreshFromWeb(includePickerOptions: false)
-            await self.store.refreshFromWeb(includePickerOptions: true)
+            // Fast hydration of saved prefs first, then picker-only update so user edits aren't clobbered
+            await self.store.refreshFromWeb(includePickerOptions: false, hydratePrefs: true)
+            guard !Task.isCancelled else { return }
+            await self.store.refreshFromWeb(includePickerOptions: true, hydratePrefs: false)
         }
     }
 
     func close() {
+        refreshTask?.cancel()
+        refreshTask = nil
         shortcuts.setRecording(nil)
         removeKeyMonitor()
         window?.close()
     }
 
     func applyAppearance(mode: AppThemeMode) {
-        switch mode {
-        case .system:
-            window?.appearance = nil
-        case .light:
-            window?.appearance = NSAppearance(named: .aqua)
-        case .dark:
-            window?.appearance = NSAppearance(named: .darkAqua)
-        }
+        window?.appearance = mode.nsAppearance
     }
 
     private func ensureWindow() -> SettingsModalWindow {
@@ -105,10 +107,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.collectionBehavior = [.moveToActiveSpace]
-        win.shouldDismissOnEscape = { [weak self] in
+        win.shouldDismissOnEscape = { [weak self, weak win] in
             guard let self else { return true }
             if self.shortcuts.recordingAction != nil {
                 self.shortcuts.setRecording(nil)
+                return false
+            }
+            // Don't dismiss the Settings window when Escape is pressed inside a text field
+            if win?.firstResponder is NSText {
+                win?.makeFirstResponder(nil)
                 return false
             }
             return true
@@ -118,8 +125,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             store: store,
             shortcuts: shortcuts,
             onRefreshModels: { [weak self] in
-                Task { @MainActor in
-                    await self?.store.refreshFromWeb(includePickerOptions: true)
+                guard let self else { return }
+                self.refreshTask?.cancel()
+                self.refreshTask = Task { @MainActor [weak self] in
+                    await self?.store.refreshFromWeb(includePickerOptions: true, hydratePrefs: false)
                 }
             },
             onOpenKeyboardSettings: {
@@ -142,7 +151,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             guard let recording = self.shortcuts.recordingAction else {
                 // Close Settings cleanly on bare Escape when not editing a text field
                 if event.keyCode == UInt16(kVK_Escape),
-                   event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
+                   event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
                    !(win.firstResponder is NSText) {
                     win.close()
                     return nil
@@ -150,7 +159,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 return event
             }
 
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             let code = Int(event.keyCode)
 
             // Esc cancels recording
@@ -165,13 +174,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 return nil
             }
 
-            if let combo = KeyCombo(event: event) {
+            if let combo = KeyCombo(event: event, requireNonShiftModifier: recording.isGlobal),
+               !combo.isReservedSystemEditShortcut {
                 self.shortcuts.set(combo, for: recording)
                 self.shortcuts.setRecording(nil)
                 return nil
             }
 
-            // Swallow lone invalid key presses (e.g. unmodified letters) while recording
+            // Swallow lone/invalid/reserved key presses while recording
             NSSound.beep()
             return nil
         }
@@ -185,6 +195,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        refreshTask?.cancel()
+        refreshTask = nil
         shortcuts.setRecording(nil)
         removeKeyMonitor()
     }

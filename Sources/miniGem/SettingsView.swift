@@ -52,6 +52,7 @@ struct SettingsView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(.vertical, 8)
@@ -78,10 +79,10 @@ struct SettingsView: View {
                         Text("Use Gemini’s default").tag("")
                         ForEach(modelOptionsWithCurrent) { option in
                             Text(option.label)
-                                .foregroundStyle(option.disabled ? .secondary : .primary)
                                 .tag(option.id)
                         }
                     }
+                    .disabled(modelOptionsWithCurrent.isEmpty && store.defaultModel.isEmpty)
                     if store.isLoadingModelOptions {
                         ProgressView()
                             .controlSize(.small)
@@ -99,7 +100,6 @@ struct SettingsView: View {
                     Text("Use Gemini’s default").tag("")
                     ForEach(thinkingOptionsWithCurrent) { option in
                         Text(option.label)
-                            .foregroundStyle(option.disabled ? .secondary : .primary)
                             .tag(option.id)
                     }
                 }
@@ -128,16 +128,15 @@ struct SettingsView: View {
                         Text("Same as main window").tag("")
                         ForEach(optionsWithSaved(store.availableModels, current: store.overlayModel)) { option in
                             Text(option.label)
-                                .foregroundStyle(option.disabled ? .secondary : .primary)
                                 .tag(option.id)
                         }
                     }
+                    .disabled(store.availableModels.isEmpty && store.overlayModel.isEmpty)
 
                     Picker("Overlay thinking level", selection: $store.overlayThinking) {
                         Text("Same as main window").tag("")
                         ForEach(optionsWithSaved(store.availableThinkingLevels, current: store.overlayThinking)) { option in
                             Text(option.label)
-                                .foregroundStyle(option.disabled ? .secondary : .primary)
                                 .tag(option.id)
                         }
                     }
@@ -305,7 +304,8 @@ struct SettingsView: View {
     }
 
     private func optionsWithSaved(_ base: [SettingsOption], current: String) -> [SettingsOption] {
-        var list = base
+        // Exclude unavailable/upsell models so users cannot pick a broken default
+        var list = base.filter { !$0.disabled || $0.id == current }
         if !current.isEmpty && !list.contains(where: { $0.id == current }) {
             list.append(SettingsOption(id: current, label: "\(current) (saved)", disabled: false))
         }

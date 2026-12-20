@@ -1,13 +1,40 @@
 import AppKit
 import UniformTypeIdentifiers
 
-struct ComposerImage {
+struct ComposerImage: Sendable {
+    static let maxByteCount = 25 * 1024 * 1024 // 25 MB safety cap
+
+    static let supportedPasteboardTypes: [NSPasteboard.PasteboardType] = [
+        .fileURL,
+        .png,
+        .tiff,
+        NSPasteboard.PasteboardType("public.jpeg"),
+        NSPasteboard.PasteboardType("public.heic"),
+        NSPasteboard.PasteboardType("org.webmproject.webp"),
+        NSPasteboard.PasteboardType("com.compuserve.gif"),
+    ]
+
     let data: Data
     let name: String
     let mimeType: String
 
     static func screenshot(_ data: Data, name: String = "Screenshot.png") -> Self {
         Self(data: data, name: name, mimeType: "image/png")
+    }
+
+    func bridgePayload() -> [String: String] {
+        [
+            "base64": data.base64EncodedString(),
+            "name": name,
+            "mimeType": mimeType,
+        ]
+    }
+
+    func bridgePayloadAsync() async -> [String: String] {
+        let copy = self
+        return await Task.detached(priority: .userInitiated) {
+            copy.bridgePayload()
+        }.value
     }
 
     @MainActor static func fromClipboard(_ clipboard: NSPasteboard) -> Self? {
@@ -27,28 +54,30 @@ struct ComposerImage {
         }
 
         // 2. Check raw PNG / JPEG / WebP / GIF data directly on the pasteboard
-        if let png = pasteboard.data(forType: .png) {
+        if let png = pasteboard.data(forType: .png), png.count <= maxByteCount {
             return Self(data: png, name: "Pasted.png", mimeType: "image/png")
         }
-        if let jpeg = pasteboard.data(forType: NSPasteboard.PasteboardType("public.jpeg")) {
+        if let jpeg = pasteboard.data(forType: NSPasteboard.PasteboardType("public.jpeg")), jpeg.count <= maxByteCount {
             return Self(data: jpeg, name: "Pasted.jpg", mimeType: "image/jpeg")
         }
-        if let webp = pasteboard.data(forType: NSPasteboard.PasteboardType("org.webmproject.webp")) {
+        if let webp = pasteboard.data(forType: NSPasteboard.PasteboardType("org.webmproject.webp")), webp.count <= maxByteCount {
             return Self(data: webp, name: "Pasted.webp", mimeType: "image/webp")
         }
-        if let gif = pasteboard.data(forType: NSPasteboard.PasteboardType("com.compuserve.gif")) {
+        if let gif = pasteboard.data(forType: NSPasteboard.PasteboardType("com.compuserve.gif")), gif.count <= maxByteCount {
             return Self(data: gif, name: "Pasted.gif", mimeType: "image/gif")
         }
 
         // 3. Check HEIC, and fall back to TIFF / generic NSImage only when no plain text is on the pasteboard
         // (avoids mistaking rich text / PDF text copies for image attachments)
         if let heic = pasteboard.data(forType: NSPasteboard.PasteboardType("public.heic")),
+           heic.count <= maxByteCount,
            let png = pngData(from: heic) {
             return Self(data: png, name: "Pasted.png", mimeType: "image/png")
         }
         let hasPlainText = (pasteboard.string(forType: .string)?.isEmpty == false)
         if !hasPlainText {
             if let tiff = pasteboard.data(forType: .tiff),
+               tiff.count <= maxByteCount,
                let png = pngData(from: tiff) {
                 return Self(data: png, name: "Pasted.png", mimeType: "image/png")
             }
@@ -69,35 +98,43 @@ struct ComposerImage {
         ]) as? [URL], urls.contains(where: { isImageFileURL($0) }) {
             return true
         }
-        let imageTypes: Set<NSPasteboard.PasteboardType> = [
+        let directTypes: Set<NSPasteboard.PasteboardType> = [
             .png,
-            .tiff,
             NSPasteboard.PasteboardType("public.jpeg"),
             NSPasteboard.PasteboardType("public.heic"),
-            NSPasteboard.PasteboardType("public.image"),
             NSPasteboard.PasteboardType("org.webmproject.webp"),
             NSPasteboard.PasteboardType("com.compuserve.gif"),
         ]
-        if let types = pasteboard.types, types.contains(where: { imageTypes.contains($0) }) {
+        if let types = pasteboard.types, types.contains(where: { directTypes.contains($0) }) {
             return true
         }
-        return pasteboard.canReadObject(forClasses: [NSImage.self], options: nil)
-    }
-
-    static func isImageFileURL(_ url: URL) -> Bool {
-        guard url.isFileURL else { return false }
-        let ext = url.pathExtension.lowercased()
-        if ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "tiff", "tif", "bmp"].contains(ext) {
-            return true
-        }
-        if let type = UTType(filenameExtension: ext), type.conforms(to: .image) {
-            return true
+        let hasPlainText = (pasteboard.string(forType: .string)?.isEmpty == false)
+        if !hasPlainText {
+            if let types = pasteboard.types, types.contains(.tiff) {
+                return true
+            }
+            return pasteboard.canReadObject(forClasses: [NSImage.self], options: nil)
         }
         return false
     }
 
+    private static let supportedRasterExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "tiff", "tif", "bmp",
+    ]
+
+    static func isImageFileURL(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let ext = url.pathExtension.lowercased()
+        return supportedRasterExtensions.contains(ext)
+    }
+
     static func fromFileURL(_ url: URL) -> Self? {
-        guard isImageFileURL(url), let raw = try? Data(contentsOf: url), !raw.isEmpty else { return nil }
+        guard isImageFileURL(url) else { return nil }
+        if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+           let size = values.fileSize, size > maxByteCount {
+            return nil
+        }
+        guard let raw = try? Data(contentsOf: url), !raw.isEmpty, raw.count <= maxByteCount else { return nil }
         let ext = url.pathExtension.lowercased()
         let baseName = url.deletingPathExtension().lastPathComponent
         let cleanBase = baseName.isEmpty ? "Image" : baseName
@@ -112,10 +149,15 @@ struct ComposerImage {
         case "gif":
             return Self(data: raw, name: "\(cleanBase).gif", mimeType: "image/gif")
         default:
-            // Transcode HEIC / TIFF / BMP / other macOS image formats to PNG for universal Gemini support
             guard let png = pngData(from: raw) else { return nil }
             return Self(data: png, name: "\(cleanBase).png", mimeType: "image/png")
         }
+    }
+
+    static func fromFileURLAsync(_ url: URL) async -> Self? {
+        await Task.detached(priority: .userInitiated) {
+            Self.fromFileURL(url)
+        }.value
     }
 
     private static func pngData(from data: Data) -> Data? {

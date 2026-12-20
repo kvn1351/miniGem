@@ -1,11 +1,20 @@
+import AppKit
 import Foundation
 
-enum AppThemeMode: String, CaseIterable, Identifiable {
+enum AppThemeMode: String, CaseIterable, Identifiable, Sendable {
     case system
     case light
     case dark
 
     var id: String { rawValue }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
 }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
@@ -95,7 +104,11 @@ final class SettingsStore: ObservableObject {
         didSet { pushIfChanged("chatFontSize", old: oldValue, new: chatFontSize) }
     }
     @Published var chatCustomFont: String = "" {
-        didSet { pushIfChanged("chatCustomFont", old: oldValue, new: chatCustomFont.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        didSet {
+            let trimmedOld = oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedNew = chatCustomFont.trimmingCharacters(in: .whitespacesAndNewlines)
+            pushDebouncedIfChanged("chatCustomFont", old: trimmedOld, new: trimmedNew)
+        }
     }
     @Published var codeFont: String = "default" {
         didSet { pushIfChanged("codeFont", old: oldValue, new: codeFont) }
@@ -104,16 +117,20 @@ final class SettingsStore: ObservableObject {
         didSet { pushIfChanged("codeFontSize", old: oldValue, new: codeFontSize) }
     }
     @Published var codeCustomFont: String = "" {
-        didSet { pushIfChanged("codeCustomFont", old: oldValue, new: codeCustomFont.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        didSet {
+            let trimmedOld = oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedNew = codeCustomFont.trimmingCharacters(in: .whitespacesAndNewlines)
+            pushDebouncedIfChanged("codeCustomFont", old: trimmedOld, new: trimmedNew)
+        }
     }
     @Published var widerResponses: Bool = true {
         didSet { pushIfChanged("widerResponses", old: oldValue, new: widerResponses) }
     }
     @Published var responseWidth: Double = 80 {
         didSet {
-            let rounded = Int(responseWidth.rounded())
-            guard !isHydrating, Int(oldValue.rounded()) != rounded else { return }
-            onApplyPatchToWeb?(["responseWidth": rounded])
+            let roundedOld = Int(oldValue.rounded())
+            let roundedNew = Int(responseWidth.rounded())
+            pushDebouncedIfChanged("responseWidth", old: roundedOld, new: roundedNew, delayNs: 45_000_000)
         }
     }
 
@@ -154,6 +171,9 @@ final class SettingsStore: ObservableObject {
     var onSetThemeMode: ((AppThemeMode) -> Void)?
 
     private var isHydrating = false
+    private var pickerLoadGeneration = 0
+    private var pendingDebouncedPatches: [String: Any] = [:]
+    private var debounceTask: Task<Void, Never>?
 
     static let codeThemes: [SettingsOption] = [
         SettingsOption(id: "", label: "Gemini native"),
@@ -227,30 +247,37 @@ final class SettingsStore: ObservableObject {
         isHydrating = false
     }
 
-    func refreshFromWeb(includePickerOptions: Bool) async {
+    func refreshFromWeb(includePickerOptions: Bool, hydratePrefs: Bool = true) async {
+        let myGen: Int
         if includePickerOptions {
+            pickerLoadGeneration += 1
+            myGen = pickerLoadGeneration
             isLoadingModelOptions = true
             modelPickerError = nil
+        } else {
+            myGen = pickerLoadGeneration
         }
         defer {
-            if includePickerOptions {
+            if includePickerOptions && myGen == pickerLoadGeneration {
                 isLoadingModelOptions = false
             }
         }
         guard let payload = await onLoadFromWeb?(includePickerOptions) else {
-            if includePickerOptions && availableModels.isEmpty {
+            if includePickerOptions && myGen == pickerLoadGeneration && availableModels.isEmpty {
                 modelPickerError = "Open a Gemini chat to load available models."
             }
             return
         }
-        hydrate(from: payload)
+        guard !Task.isCancelled else { return }
+        if includePickerOptions && myGen != pickerLoadGeneration { return }
+        hydrate(from: payload, hydratePrefs: hydratePrefs)
     }
 
-    private func hydrate(from payload: [String: Any]) {
+    private func hydrate(from payload: [String: Any], hydratePrefs: Bool) {
         isHydrating = true
         defer { isHydrating = false }
 
-        if let prefs = payload["prefs"] as? [String: Any] {
+        if hydratePrefs, let prefs = payload["prefs"] as? [String: Any] {
             if let v = prefs["model"] as? String { defaultModel = v }
             if let v = prefs["thinking"] as? String { defaultThinking = v }
             if let v = prefs["overlayCustomDefaults"] as? Bool { overlayCustomDefaults = v }
@@ -280,21 +307,26 @@ final class SettingsStore: ObservableObject {
         }
 
         if let rawModels = payload["models"] as? [[String: Any]] {
-            availableModels = rawModels.compactMap { item in
+            let parsed = rawModels.compactMap { item -> SettingsOption? in
                 guard let name = item["name"] as? String, !name.isEmpty else { return nil }
                 let desc = (item["description"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name
                 let disabled = (item["disabled"] as? Bool) ?? false
                 return SettingsOption(id: name, label: desc, disabled: disabled)
             }
-            if !availableModels.isEmpty {
+            // Keep previously cached models on transient failure instead of wiping the picker
+            if !parsed.isEmpty {
+                availableModels = parsed
                 modelPickerError = nil
             }
         }
         if let rawLevels = payload["thinkingLevels"] as? [[String: Any]] {
-            availableThinkingLevels = rawLevels.compactMap { item in
+            let parsed = rawLevels.compactMap { item -> SettingsOption? in
                 guard let name = item["name"] as? String, !name.isEmpty else { return nil }
                 let disabled = (item["disabled"] as? Bool) ?? false
                 return SettingsOption(id: name, label: name, disabled: disabled)
+            }
+            if !parsed.isEmpty {
+                availableThinkingLevels = parsed
             }
         }
         if let err = payload["pickerError"] as? String, !err.isEmpty, availableModels.isEmpty {
@@ -305,5 +337,20 @@ final class SettingsStore: ObservableObject {
     private func pushIfChanged<T: Equatable>(_ key: String, old: T, new: T) {
         guard !isHydrating, old != new else { return }
         onApplyPatchToWeb?([key: new])
+    }
+
+    private func pushDebouncedIfChanged<T: Equatable>(_ key: String, old: T, new: T, delayNs: UInt64 = 220_000_000) {
+        guard !isHydrating, old != new else { return }
+        pendingDebouncedPatches[key] = new
+        debounceTask?.cancel()
+        debounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled else { return }
+            let batch = self.pendingDebouncedPatches
+            self.pendingDebouncedPatches = [:]
+            if !batch.isEmpty {
+                self.onApplyPatchToWeb?(batch)
+            }
+        }
     }
 }

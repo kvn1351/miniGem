@@ -27,9 +27,12 @@ func findActiveWindow(for pid: pid_t, excluding excludedWindowNumbers: Set<Int> 
               let number = info[kCGWindowNumber as String] as? Int,
               !excludedWindowNumbers.contains(number),
               let layer = info[kCGWindowLayer as String] as? Int,
-              let alpha = info[kCGWindowAlpha as String] as? Double, alpha > 0,
+              let alpha = info[kCGWindowAlpha as String] as? Double, alpha > 0.05,
               let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
               let bounds = CGRect(dictionaryRepresentation: boundsDict) else {
+            continue
+        }
+        if let onScreen = info[kCGWindowIsOnscreen as String] as? Bool, !onScreen {
             continue
         }
 
@@ -61,27 +64,69 @@ func captureWindow(windowID: CGWindowID) async throws -> Data {
     return data
 }
 
+/// Thread-safe Process termination box eliminating concurrent Process access on Task cancellation.
+private final class CancellableProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private let process: Process
+    private var finished = false
+    private var cancelled = false
+
+    init(executableURL: URL, arguments: [String]) {
+        let p = Process()
+        p.executableURL = executableURL
+        p.arguments = arguments
+        self.process = p
+    }
+
+    func runAndWait() async throws -> Int32 {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if cancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                process.terminationHandler = { [weak self] proc in
+                    self?.lock.lock()
+                    self?.finished = true
+                    self?.lock.unlock()
+                    continuation.resume(returning: proc.terminationStatus)
+                }
+                do {
+                    try process.run()
+                    lock.unlock()
+                } catch {
+                    finished = true
+                    process.terminationHandler = nil
+                    lock.unlock()
+                    continuation.resume(throwing: error)
+                }
+            }
+        } onCancel: {
+            lock.lock()
+            cancelled = true
+            let shouldTerminate = !finished && process.isRunning
+            lock.unlock()
+            if shouldTerminate {
+                process.terminate()
+            }
+        }
+    }
+}
+
 private func runScreenCapture(arguments: [String], allowEmptyExit: Bool, errorMessage: String) async throws -> Data? {
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? files.removeItem(at: directory) }
     let image = directory.appendingPathComponent("Screenshot.png")
-    let capture = Process()
-    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    capture.arguments = arguments + [image.path]
+    let runner = CancellableProcess(
+        executableURL: URL(fileURLWithPath: "/usr/sbin/screencapture"),
+        arguments: arguments + [image.path]
+    )
     try Task.checkCancellation()
-    try capture.run()
-    let status = await withTaskCancellationHandler {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                capture.waitUntilExit()
-                continuation.resume(returning: capture.terminationStatus)
-            }
-        }
-    } onCancel: {
-        if capture.isRunning { capture.terminate() }
-    }
+    let status = try await runner.runAndWait()
     try Task.checkCancellation()
     if !files.fileExists(atPath: image.path) {
         if allowEmptyExit { return nil }

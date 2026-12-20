@@ -1,50 +1,45 @@
 import AppKit
 import SwiftUI
 
+// MARK: - Memoized Markdown Parsing Cache
+
+private final class BlockBox: NSObject {
+    let blocks: [MarkdownThreadView.Block]
+    init(_ blocks: [MarkdownThreadView.Block]) { self.blocks = blocks }
+}
+
+private final class InlineBox: NSObject {
+    let attributed: AttributedString
+    let hasLink: Bool
+    init(_ attributed: AttributedString, _ hasLink: Bool) {
+        self.attributed = attributed
+        self.hasLink = hasLink
+    }
+}
+
+private enum MarkdownCache {
+    static let blocks: NSCache<NSString, BlockBox> = {
+        let c = NSCache<NSString, BlockBox>()
+        c.countLimit = 128
+        return c
+    }()
+
+    static let inline: NSCache<NSString, InlineBox> = {
+        let c = NSCache<NSString, InlineBox>()
+        c.countLimit = 512
+        return c
+    }()
+}
+
 struct MarkdownThreadView: View {
     let markdown: String
     var onOpenLink: ((URL) -> Void)? = nil
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let blocks = Self.cachedBlocks(markdown)
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(Self.parseBlocks(markdown).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .code(let lang, let content):
-                    CodeBlockCard(language: lang, code: content)
-                case .heading(let level, let text):
-                    inlineView(text, fontSize: headingSize(level), weight: .semibold)
-                        .padding(.top, level <= 2 ? 4 : 2)
-                case .quote(let text):
-                    HStack(alignment: .top, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color(red: 0.34, green: 0.56, blue: 1.0).opacity(0.65))
-                            .frame(width: 3)
-                        inlineView(text, fontSize: 13.5, weight: .regular, isSecondary: true)
-                    }
-                    .padding(.vertical, 2)
-                case .list(let items):
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(item.marker)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(minWidth: item.ordered ? 18 : 10, alignment: .trailing)
-                                inlineView(item.text, fontSize: 13.5, weight: .regular)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(.leading, CGFloat(item.indent) * 12)
-                        }
-                    }
-                case .table(let headers, let rows):
-                    MarkdownTableView(headers: headers, rows: rows, onOpenLink: handleOpenLink)
-                case .divider:
-                    Divider().opacity(0.35).padding(.vertical, 2)
-                case .paragraph(let text):
-                    inlineView(text, fontSize: 13.5, weight: .regular, lineSpacing: 3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                blockView(block)
             }
         }
         .textSelection(.enabled)
@@ -52,6 +47,63 @@ struct MarkdownThreadView: View {
             handleOpenLink(url)
             return .handled
         })
+    }
+
+    private func blockView(_ block: Block) -> AnyView {
+        switch block {
+        case .code(let lang, let content):
+            return AnyView(CodeBlockCard(language: lang, code: content))
+        case .heading(let level, let text):
+            return AnyView(
+                inlineView(text, fontSize: headingSize(level), weight: .semibold)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, level <= 2 ? 4 : 2)
+            )
+        case .quote(let innerBlocks):
+            return AnyView(
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color(red: 0.34, green: 0.56, blue: 1.0).opacity(0.65))
+                        .frame(width: 3)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(innerBlocks.enumerated()), id: \.offset) { _, inner in
+                            if case .paragraph(let p) = inner {
+                                inlineView(p, fontSize: 13.5, weight: .regular, isSecondary: true)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                blockView(inner)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            )
+        case .list(let items):
+            return AnyView(
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(item.marker)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: item.ordered ? 18 : 10, alignment: .trailing)
+                            inlineView(item.text, fontSize: 13.5, weight: .regular)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.leading, CGFloat(item.indent) * 12)
+                    }
+                }
+            )
+        case .table(let headers, let rows):
+            return AnyView(MarkdownTableView(headers: headers, rows: rows, onOpenLink: handleOpenLink))
+        case .divider:
+            return AnyView(Divider().opacity(0.35).padding(.vertical, 2))
+        case .paragraph(let text):
+            return AnyView(
+                inlineView(text, fontSize: 13.5, weight: .regular, lineSpacing: 3)
+                    .fixedSize(horizontal: false, vertical: true)
+            )
+        }
     }
 
     private func handleOpenLink(_ url: URL) {
@@ -90,10 +142,18 @@ struct MarkdownThreadView: View {
     }
 
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-    private static let codeWrappedMdLinkRegex = try? NSRegularExpression(pattern: #"`\[([^\]]+)\]\((https?://[^\s)]+)\)`"#)
+    // Allows balanced parentheses inside URLs (e.g. Wikipedia links)
+    private static let codeWrappedMdLinkRegex = try? NSRegularExpression(
+        pattern: #"`\[([^\]]+)\]\((https?://(?:[^\s()]+|\([^\s()]*\))+)\)`"#
+    )
     private static let codeWrappedURLRegex = try? NSRegularExpression(pattern: #"`(https?://[^\s`]+)`"#)
 
     static func parseInlineAttributed(_ raw: String) -> (AttributedString, Bool) {
+        let key = raw as NSString
+        if let cached = MarkdownCache.inline.object(forKey: key) {
+            return (cached.attributed, cached.hasLink)
+        }
+
         var text = raw
         if let regex = codeWrappedMdLinkRegex {
             let range = NSRange(text.startIndex..., in: text)
@@ -109,7 +169,7 @@ struct MarkdownThreadView: View {
         )
         var attr = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
 
-        // Linkify any remaining bare http(s) URLs that weren't already wrapped in markdown link syntax
+        // Linkify bare http(s) URLs outside inline code spans
         if let detector = linkDetector {
             let plain = String(attr.characters)
             let matches = detector.matches(in: plain, range: NSRange(plain.startIndex..., in: plain))
@@ -122,19 +182,16 @@ struct MarkdownThreadView: View {
                       let upper = AttributedString.Index(swiftRange.upperBound, within: attr) else {
                     continue
                 }
-                if attr[lower..<upper].link == nil {
+                let slice = attr[lower..<upper]
+                let insideCode = slice.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
+                if !insideCode && slice.link == nil {
                     attr[lower..<upper].link = url
                 }
             }
         }
 
-        var hasLink = false
-        for run in attr.runs where run.link != nil {
-            hasLink = true
-            attr[run.range].foregroundColor = Color(red: 0.20, green: 0.50, blue: 1.0)
-            attr[run.range].underlineStyle = .single
-        }
-
+        let hasLink = attr.runs.contains { $0.link != nil }
+        MarkdownCache.inline.setObject(InlineBox(attr, hasLink), forKey: key)
         return (attr, hasLink)
     }
 
@@ -157,6 +214,7 @@ struct MarkdownThreadView: View {
                 lineSpacing: lineSpacing,
                 onOpenLink: onOpenLink
             )
+            .alignmentGuide(.firstTextBaseline) { _ in ceil(fontSize * 0.92) }
         } else {
             Text(attr)
                 .font(.system(size: fontSize, weight: weight))
@@ -180,7 +238,7 @@ struct MarkdownThreadView: View {
         case paragraph(String)
         case heading(Int, String)
         case code(String, String)
-        case quote(String)
+        case quote([Block])
         case list([ListItem])
         case table([String], [[String]])
         case divider
@@ -193,8 +251,21 @@ struct MarkdownThreadView: View {
         let text: String
     }
 
+    static func cachedBlocks(_ input: String) -> [Block] {
+        let key = input as NSString
+        if let cached = MarkdownCache.blocks.object(forKey: key) {
+            return cached.blocks
+        }
+        let parsed = parseBlocks(input)
+        MarkdownCache.blocks.setObject(BlockBox(parsed), forKey: key)
+        return parsed
+    }
+
     static func parseBlocks(_ input: String) -> [Block] {
-        let lines = input.components(separatedBy: "\n")
+        let normalized = input
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
         var blocks: [Block] = []
         var i = 0
 
@@ -207,12 +278,17 @@ struct MarkdownThreadView: View {
                 continue
             }
 
-            // Fenced code block
-            if trimmed.hasPrefix("```") {
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            // Fenced code block (matches exact opening backtick count >= 3)
+            if let fenceCount = openingFenceCount(trimmed) {
+                let lang = String(trimmed.dropFirst(fenceCount)).trimmingCharacters(in: .whitespaces)
+                let closingFence = String(repeating: "`", count: fenceCount)
                 i += 1
                 var codeLines: [String] = []
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                while i < lines.count {
+                    let t = lines[i].trimmingCharacters(in: .whitespaces)
+                    if t.hasPrefix(closingFence) && t.allSatisfy({ $0 == "`" }) && t.count >= fenceCount {
+                        break
+                    }
                     codeLines.append(lines[i])
                     i += 1
                 }
@@ -222,7 +298,7 @@ struct MarkdownThreadView: View {
             }
 
             // Horizontal rule
-            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            if isDivider(trimmed) {
                 blocks.append(.divider)
                 i += 1
                 continue
@@ -235,30 +311,41 @@ struct MarkdownThreadView: View {
                 continue
             }
 
-            // Blockquote
+            // Blockquote (recursively parses inner lists, headings, code blocks, paragraphs)
             if trimmed.hasPrefix(">") {
                 var quoteLines: [String] = []
                 while i < lines.count {
                     let t = lines[i].trimmingCharacters(in: .whitespaces)
                     guard t.hasPrefix(">") else { break }
-                    let stripped = t.dropFirst().trimmingCharacters(in: .whitespaces)
-                    quoteLines.append(stripped)
+                    var rest = t.dropFirst()
+                    if rest.first == " " { rest = rest.dropFirst() }
+                    quoteLines.append(String(rest))
                     i += 1
                 }
-                blocks.append(.quote(quoteLines.joined(separator: "\n")))
+                let inner = parseBlocks(quoteLines.joined(separator: "\n"))
+                if !inner.isEmpty {
+                    blocks.append(.quote(inner))
+                }
                 continue
             }
 
             // Markdown pipe table
-            if trimmed.hasPrefix("|"), i + 1 < lines.count, isTableSeparator(lines[i + 1]) {
-                let headers = splitTableRow(trimmed)
+            if trimmed.contains("|"), i + 1 < lines.count, isTableSeparator(lines[i + 1]) {
+                var headers = splitTableRow(trimmed)
                 i += 2
                 var rows: [[String]] = []
                 while i < lines.count {
                     let t = lines[i].trimmingCharacters(in: .whitespaces)
-                    guard t.hasPrefix("|") else { break }
+                    guard !t.isEmpty && t.contains("|") else { break }
                     rows.append(splitTableRow(t))
                     i += 1
+                }
+                let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
+                if headers.count < colCount {
+                    headers.append(contentsOf: repeatElement("", count: colCount - headers.count))
+                }
+                for idx in rows.indices where rows[idx].count < colCount {
+                    rows[idx].append(contentsOf: repeatElement("", count: colCount - rows[idx].count))
                 }
                 blocks.append(.table(headers, rows))
                 continue
@@ -280,9 +367,10 @@ struct MarkdownThreadView: View {
             while i < lines.count {
                 let cur = lines[i]
                 let curTrim = cur.trimmingCharacters(in: .whitespaces)
-                if curTrim.isEmpty || curTrim.hasPrefix("```") || curTrim.hasPrefix(">")
+                if curTrim.isEmpty || openingFenceCount(curTrim) != nil || curTrim.hasPrefix(">")
                     || parseHeading(curTrim) != nil || parseListItem(cur) != nil
-                    || curTrim == "---" || (curTrim.hasPrefix("|") && i + 1 < lines.count && isTableSeparator(lines[i + 1])) {
+                    || isDivider(curTrim)
+                    || (curTrim.contains("|") && i + 1 < lines.count && isTableSeparator(lines[i + 1])) {
                     break
                 }
                 paraLines.append(cur)
@@ -292,6 +380,19 @@ struct MarkdownThreadView: View {
         }
 
         return blocks
+    }
+
+    private static func openingFenceCount(_ trimmed: String) -> Int? {
+        let count = trimmed.prefix { $0 == "`" }.count
+        return count >= 3 ? count : nil
+    }
+
+    private static func isDivider(_ trimmed: String) -> Bool {
+        let stripped = trimmed.replacingOccurrences(of: " ", with: "")
+        guard stripped.count >= 3 else { return false }
+        return stripped.allSatisfy { $0 == "-" }
+            || stripped.allSatisfy { $0 == "*" }
+            || stripped.allSatisfy { $0 == "_" }
     }
 
     private static func parseHeading(_ line: String) -> (Int, String)? {
@@ -306,11 +407,23 @@ struct MarkdownThreadView: View {
     }
 
     private static func parseListItem(_ line: String) -> ListItem? {
-        let leadingSpaces = line.prefix { $0 == " " }.count
-        let indent = leadingSpaces / 2
-        let trimmed = String(line.dropFirst(leadingSpaces))
+        var spaces = 0
+        var idx = line.startIndex
+        while idx < line.endIndex {
+            let ch = line[idx]
+            if ch == " " {
+                spaces += 1
+            } else if ch == "\t" {
+                spaces += 2
+            } else {
+                break
+            }
+            idx = line.index(after: idx)
+        }
+        let indent = spaces / 2
+        let trimmed = String(line[idx...])
 
-        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") || trimmed.hasPrefix("• ") {
             return ListItem(indent: indent, ordered: false, marker: "•", text: String(trimmed.dropFirst(2)))
         }
         if let dotIndex = trimmed.firstIndex(of: "."), dotIndex != trimmed.startIndex {
@@ -324,17 +437,32 @@ struct MarkdownThreadView: View {
         return nil
     }
 
-    private static func isTableSeparator(_ line: String) -> Bool {
+    static func isTableSeparator(_ line: String) -> Bool {
         let t = line.trimmingCharacters(in: .whitespaces)
-        guard t.hasPrefix("|") && t.contains("---") else { return false }
+        guard t.contains("-") && t.contains("|") else { return false }
         let allowed = CharacterSet(charactersIn: "|:- ")
-        return t.unicodeScalars.allSatisfy { allowed.contains($0) }
+        guard t.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return false }
+        let cells = splitTableRow(t)
+        return !cells.isEmpty && cells.allSatisfy { cell in
+            let core = cell.trimmingCharacters(in: CharacterSet(charactersIn: ": "))
+            return !core.isEmpty && core.allSatisfy { $0 == "-" }
+        }
     }
 
-    private static func splitTableRow(_ line: String) -> [String] {
+    static func splitTableRow(_ line: String) -> [String] {
         var s = line.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("|") { s.removeFirst() }
-        if s.hasSuffix("|") && !s.hasSuffix("\\|") { s.removeLast() }
+        // Strip trailing unescaped pipe (count preceding backslashes)
+        if s.hasSuffix("|") {
+            let withoutPipe = s.dropLast()
+            var backslashes = 0
+            for ch in withoutPipe.reversed() {
+                if ch == "\\" { backslashes += 1 } else { break }
+            }
+            if backslashes.isMultiple(of: 2) {
+                s = String(withoutPipe)
+            }
+        }
         var cells: [String] = []
         var current = ""
         var escaped = false
@@ -361,13 +489,18 @@ struct MarkdownThreadView: View {
 @MainActor
 private final class CopyFeedbackStore: ObservableObject {
     @Published var copied = false
+    private var token = UUID()
 
     func triggerCopy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+        let current = UUID()
+        token = current
         copied = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            self?.copied = false
+            if self?.token == current {
+                self?.copied = false
+            }
         }
     }
 }
@@ -429,13 +562,17 @@ private struct MarkdownTableView: View {
     let rows: [[String]]
     let onOpenLink: (URL) -> Void
 
+    private var columnCount: Int {
+        max(headers.count, rows.map(\.count).max() ?? 0)
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                    ForEach(0..<columnCount, id: \.self) { col in
                         MarkdownThreadView.inlineMarkdownView(
-                            header,
+                            col < headers.count ? headers[col] : "",
                             fontSize: 12,
                             weight: .semibold,
                             isSecondary: true,
@@ -447,7 +584,7 @@ private struct MarkdownTableView: View {
                 Divider().opacity(0.3)
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
-                        ForEach(0..<headers.count, id: \.self) { col in
+                        ForEach(0..<columnCount, id: \.self) { col in
                             MarkdownThreadView.inlineMarkdownView(
                                 col < row.count ? row[col] : "",
                                 fontSize: 12.5,
@@ -467,11 +604,32 @@ private struct MarkdownTableView: View {
     }
 }
 
-// MARK: - Native AppKit Link-Hover TextView (shows pointingHand cursor even in non-activating floating panels)
+// MARK: - Native AppKit Link-Hover TextView (safe layout, dynamic appearance, pointingHand cursor)
 
 private final class HoverLinkTextView: NSTextView {
+    var onAppearanceChange: (() -> Void)?
     private var hoverTrackingArea: NSTrackingArea?
     private var isOverLink = false
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if newSize.width.isFinite && newSize.width > 0 {
+            textContainer?.containerSize = NSSize(width: newSize.width, height: 100_000)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil && isOverLink {
+            isOverLink = false
+            NSCursor.arrow.set()
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -480,7 +638,7 @@ private final class HoverLinkTextView: NSTextView {
         }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -489,27 +647,47 @@ private final class HoverLinkTextView: NSTextView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        updateCursor(for: event)
         super.mouseMoved(with: event)
+        updateCursor(for: event)
     }
 
     override func mouseEntered(with event: NSEvent) {
-        updateCursor(for: event)
         super.mouseEntered(with: event)
+        updateCursor(for: event)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isOverOwnWindow && linkAt(point: convert(event.locationInWindow, from: nil)) != nil {
+            isOverLink = true
+            NSCursor.pointingHand.set()
+        } else {
+            super.cursorUpdate(with: event)
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
         if isOverLink {
             isOverLink = false
-            NSCursor.arrow.set()
+            if isOverOwnWindow {
+                NSCursor.arrow.set()
+            }
         }
-        super.mouseExited(with: event)
+    }
+
+    private var isOverOwnWindow: Bool {
+        guard let window, window.isVisible else { return false }
+        let topWindowNum = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+        return topWindowNum == window.windowNumber
     }
 
     private func updateCursor(for event: NSEvent) {
+        guard isOverOwnWindow else {
+            isOverLink = false
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
-        let overLink = linkAt(point: point) != nil
-        if overLink {
+        if linkAt(point: point) != nil {
             isOverLink = true
             NSCursor.pointingHand.set()
         } else if isOverLink {
@@ -523,6 +701,9 @@ private final class HoverLinkTextView: NSTextView {
               let textContainer = textContainer,
               let storage = textStorage,
               storage.length > 0 else { return nil }
+        layoutManager.ensureLayout(for: textContainer)
+        let glyphCount = layoutManager.numberOfGlyphs
+        guard glyphCount > 0 else { return nil }
         let containerPoint = NSPoint(
             x: point.x - textContainerOrigin.x,
             y: point.y - textContainerOrigin.y
@@ -533,6 +714,7 @@ private final class HoverLinkTextView: NSTextView {
             in: textContainer,
             fractionOfDistanceThroughGlyph: &fraction
         )
+        guard glyphIndex < glyphCount else { return nil }
         let glyphRect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: textContainer)
         guard glyphRect.contains(containerPoint) else { return nil }
         let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
@@ -552,8 +734,12 @@ private struct LinkableMarkdownTextView: NSViewRepresentable {
     let lineSpacing: CGFloat
     let onOpenLink: (URL) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     final class Coordinator: NSObject, NSTextViewDelegate {
         var onOpenLink: (URL) -> Void
+        var lastAttributed: AttributedString?
+        var lastColorScheme: ColorScheme?
 
         init(onOpenLink: @escaping (URL) -> Void) {
             self.onOpenLink = onOpenLink
@@ -569,6 +755,8 @@ private struct LinkableMarkdownTextView: NSViewRepresentable {
                 url = nil
             }
             guard let url else { return false }
+            // Reset cursor before dismissing panel so pointingHand is never left stuck
+            NSCursor.arrow.set()
             onOpenLink(url)
             return true
         }
@@ -590,68 +778,87 @@ private struct LinkableMarkdownTextView: NSViewRepresentable {
         tv.textContainer?.widthTracksTextView = false
         tv.delegate = context.coordinator
         tv.linkTextAttributes = [
-            .foregroundColor: NSColor(red: 0.20, green: 0.50, blue: 1.0, alpha: 1.0),
+            .foregroundColor: NSColor.linkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]
-        tv.textStorage?.setAttributedString(buildNSAttributedString())
+        tv.onAppearanceChange = { [weak tv] in
+            guard let tv else { return }
+            applyContent(to: tv)
+        }
+        applyContent(to: tv)
+        context.coordinator.lastAttributed = attributed
+        context.coordinator.lastColorScheme = colorScheme
         return tv
     }
 
     func updateNSView(_ tv: HoverLinkTextView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
-        let next = buildNSAttributedString()
-        if tv.attributedString() != next {
-            tv.textStorage?.setAttributedString(next)
+        tv.onAppearanceChange = { [weak tv] in
+            guard let tv else { return }
+            applyContent(to: tv)
+        }
+        if context.coordinator.lastAttributed != attributed || context.coordinator.lastColorScheme != colorScheme {
+            applyContent(to: tv)
+            context.coordinator.lastAttributed = attributed
+            context.coordinator.lastColorScheme = colorScheme
             tv.invalidateIntrinsicContentSize()
         }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: HoverLinkTextView, context: Context) -> CGSize? {
         guard let tc = tv.textContainer, let lm = tv.layoutManager else { return nil }
-        let targetWidth = proposal.width ?? CGFloat.greatestFiniteMagnitude
-        tc.containerSize = NSSize(width: max(1, targetWidth), height: CGFloat.greatestFiniteMagnitude)
+        // Guard against .infinity / non-finite widths from horizontal ScrollView / Grid probes
+        let hasFiniteProposal = (proposal.width?.isFinite == true) && ((proposal.width ?? 0) > 0)
+        let measureWidth: CGFloat = hasFiniteProposal ? proposal.width! : 10_000
+        tc.containerSize = NSSize(width: max(1, measureWidth), height: 100_000)
         lm.ensureLayout(for: tc)
         let used = lm.usedRect(for: tc)
-        let w = proposal.width != nil ? min(targetWidth, ceil(used.width)) : ceil(used.width)
-        return CGSize(width: max(1, w), height: max(ceil(used.height), ceil(fontSize + 3)))
+        let finalWidth = hasFiniteProposal ? min(measureWidth, ceil(used.width)) : min(10_000, ceil(used.width))
+        return CGSize(width: max(1, finalWidth), height: max(ceil(used.height), ceil(fontSize + 3)))
+    }
+
+    private func applyContent(to tv: HoverLinkTextView) {
+        var built = NSAttributedString()
+        tv.effectiveAppearance.performAsCurrentDrawingAppearance {
+            built = buildNSAttributedString()
+        }
+        tv.textStorage?.setAttributedString(built)
     }
 
     private func buildNSAttributedString() -> NSAttributedString {
         let result = NSMutableAttributedString()
-        let baseFont = NSFont.systemFont(ofSize: fontSize, weight: nsWeight)
         let baseColor = isSecondary ? NSColor.secondaryLabelColor : NSColor.labelColor
+        let codeBg = NSColor.labelColor.withAlphaComponent(0.08)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing
 
         for run in attributed.runs {
             let chunk = String(attributed[run.range].characters)
-            var font = baseFont
+            let intent = run.inlinePresentationIntent ?? []
+            let effectiveWeight: NSFont.Weight = intent.contains(.stronglyEmphasized) ? .bold : nsWeight
+            var font: NSFont
             var attrs: [NSAttributedString.Key: Any] = [
                 .foregroundColor: baseColor,
                 .paragraphStyle: paragraph,
             ]
-            if let intent = run.inlinePresentationIntent {
-                if intent.contains(.code) {
-                    font = NSFont.monospacedSystemFont(ofSize: max(10, fontSize - 0.5), weight: nsWeight)
-                    attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07)
-                } else {
-                    if intent.contains(.stronglyEmphasized) {
-                        font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
-                    }
-                    if intent.contains(.emphasized) {
-                        font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
-                    }
-                }
-                if intent.contains(.strikethrough) {
-                    attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                }
+            if intent.contains(.code) {
+                font = NSFont.monospacedSystemFont(ofSize: max(10, fontSize - 0.5), weight: effectiveWeight)
+                attrs[.backgroundColor] = codeBg
+            } else {
+                font = NSFont.systemFont(ofSize: fontSize, weight: effectiveWeight)
+            }
+            if intent.contains(.emphasized) {
+                font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            }
+            if intent.contains(.strikethrough) {
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             }
             attrs[.font] = font
 
             if let url = run.link {
                 attrs[.link] = url
-                attrs[.foregroundColor] = NSColor(red: 0.20, green: 0.50, blue: 1.0, alpha: 1.0)
+                attrs[.foregroundColor] = NSColor.linkColor
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
                 attrs[.cursor] = NSCursor.pointingHand
             }

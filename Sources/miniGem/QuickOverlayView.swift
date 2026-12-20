@@ -4,13 +4,18 @@ import SwiftUI
 @MainActor
 private final class MessageCopyStore: ObservableObject {
     @Published var copiedID: String?
+    private var token = UUID()
 
     func copy(_ text: String, id: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+        let current = UUID()
+        token = current
         copiedID = id
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            if self?.copiedID == id { self?.copiedID = nil }
+            if self?.token == current, self?.copiedID == id {
+                self?.copiedID = nil
+            }
         }
     }
 }
@@ -23,7 +28,9 @@ struct QuickOverlayView: View {
     let focusTrigger: Int
     let composerID: UUID
     let isDarkMode: Bool
+    let isPanelVisible: Bool
     let isDraggingImage: Bool
+    let themeShortcutHint: String?
     let onSubmit: () -> Void
     let onToggleVoice: () -> Void
     let onToggleListen: (OverlayMessage) -> Void
@@ -50,15 +57,26 @@ struct QuickOverlayView: View {
     }
 
     private var canSend: Bool {
-        !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || engine.pendingImage != nil
+        !engine.isGenerating && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || engine.pendingImage != nil)
+    }
+
+    private var estimatedComposerLines: Int {
+        guard !draftText.isEmpty else { return 1 }
+        let explicitLines = draftText.components(separatedBy: "\n")
+        var total = 0
+        for line in explicitLines {
+            total += max(1, Int(ceil(Double(max(1, line.count)) / 48.0)))
+        }
+        return min(max(total, 1), 4)
     }
 
     private var targetHeight: CGFloat {
         if hasThread {
             return 520
         }
-        var height: CGFloat = 74
-        if hasAttachment { height += 84 }
+        let extraComposerHeight = CGFloat(estimatedComposerLines - 1) * 20
+        var height: CGFloat = 74 + extraComposerHeight
+        if hasAttachment { height += 68 }
         if engine.signedOut { height += 54 }
         if engine.errorBanner != nil || speech.errorMessage != nil { height += 44 }
         return height
@@ -90,12 +108,12 @@ struct QuickOverlayView: View {
 
                 composerBar
             }
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
 
-            // Siri / Apple Intelligence animated inward border glow (clipped cleanly inside glass radius)
+            // Siri / Apple Intelligence animated inward border glow (observes levelMeter directly; paused when hidden/idle)
             SiriGlowOverlay(
                 mode: glowMode,
-                audioLevel: speech.audioLevel,
+                levelMeter: speech.levelMeter,
+                isVisible: isPanelVisible,
                 cornerRadius: 26
             )
 
@@ -132,7 +150,7 @@ struct QuickOverlayView: View {
         .onAppear {
             onHeightChange(targetHeight)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                isInputFocused = true
+                if isPanelVisible { isInputFocused = true }
             }
         }
         .onChange(of: targetHeight) { _, newValue in
@@ -140,7 +158,7 @@ struct QuickOverlayView: View {
         }
         .onChange(of: focusTrigger) { _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-                isInputFocused = true
+                if isPanelVisible { isInputFocused = true }
             }
         }
     }
@@ -148,7 +166,8 @@ struct QuickOverlayView: View {
     // MARK: - Header Bar
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
+        let themeTipSuffix = themeShortcutHint.map { " (\($0))" } ?? ""
+        return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 12.5, weight: .semibold))
@@ -197,7 +216,7 @@ struct QuickOverlayView: View {
                     .background(.primary.opacity(0.07), in: Circle())
             }
             .buttonStyle(.plain)
-            .help(isDarkMode ? "Switch to Light Mode (⇧⌘L)" : "Switch to Dark Mode (⇧⌘L)")
+            .help((isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode") + themeTipSuffix)
 
             Button(action: onClose) {
                 Image(systemName: "xmark")
@@ -235,8 +254,10 @@ struct QuickOverlayView: View {
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
                 }
             }
-            .onChange(of: engine.messages.last?.text) { _, _ in
-                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            .onChange(of: engine.messages.last?.isThinking) { _, isThinking in
+                if isThinking == false {
+                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                }
             }
         }
     }
@@ -247,7 +268,7 @@ struct QuickOverlayView: View {
             HStack {
                 Spacer(minLength: 48)
                 VStack(alignment: .trailing, spacing: 8) {
-                    if let data = msg.imageData, let nsImage = NSImage(data: data) {
+                    if let nsImage = msg.thumbnail {
                         Image(nsImage: nsImage)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
@@ -293,7 +314,7 @@ struct QuickOverlayView: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 if msg.isThinking && msg.text.isEmpty {
-                    ThinkingShimmerRow()
+                    ThinkingShimmerRow(isVisible: isPanelVisible)
                 } else {
                     MarkdownThreadView(markdown: msg.text, onOpenLink: onOpenLink)
 
@@ -373,6 +394,7 @@ struct QuickOverlayView: View {
                 .lineLimit(2)
             Spacer()
             Button {
+                speech.clearError()
                 engine.errorBanner = nil
             } label: {
                 Image(systemName: "xmark")
@@ -389,7 +411,7 @@ struct QuickOverlayView: View {
     private func attachmentStrip(_ image: ComposerImage) -> some View {
         HStack(spacing: 10) {
             ZStack(alignment: .topTrailing) {
-                if let nsImage = NSImage(data: image.data) {
+                if let nsImage = engine.pendingImageThumbnail {
                     Image(nsImage: nsImage)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -446,7 +468,7 @@ struct QuickOverlayView: View {
         HStack(spacing: 10) {
             // Left icon: Gemini Sparkle or live Siri Waveform when speaking
             if speech.isListening {
-                SiriWaveformBars(audioLevel: speech.audioLevel)
+                SiriWaveformBars(levelMeter: speech.levelMeter, isVisible: isPanelVisible)
                     .frame(width: 30)
                     .transition(.scale.combined(with: .opacity))
             } else {
@@ -476,7 +498,7 @@ struct QuickOverlayView: View {
             .lineLimit(1...4)
             .focused($isInputFocused)
             .onSubmit {
-                if !NSEvent.modifierFlags.contains(.shift) {
+                if !NSEvent.modifierFlags.contains(.shift) && !engine.isGenerating {
                     onSubmit()
                 }
             }
@@ -572,8 +594,6 @@ private struct HeaderPillButton: View {
     let helpText: String
     let action: () -> Void
 
-    private static let geminiAccent = Color(red: 0.34, green: 0.56, blue: 1.0)
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
@@ -593,12 +613,11 @@ private struct HeaderPillButton: View {
 }
 
 private struct ThinkingShimmerRow: View {
+    let isVisible: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let geminiAccent = Color(red: 0.34, green: 0.56, blue: 1.0)
-
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !isVisible)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let phase = reduceMotion ? 0.8 : (0.5 + 0.5 * sin(t * 3.8))
             HStack(spacing: 8) {

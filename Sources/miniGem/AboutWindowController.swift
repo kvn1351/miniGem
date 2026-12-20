@@ -9,7 +9,7 @@ private final class AboutModalWindow: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.type == .keyDown {
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
                 close()
                 return true
@@ -20,6 +20,21 @@ private final class AboutModalWindow: NSWindow {
             }
         }
         return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// AppKit cursor-rect overlay that sets `.pointingHand` without touching the global NSCursor push/pop stack.
+private struct PointingHandCursorView: NSViewRepresentable {
+    final class CursorRectView: NSView {
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> CursorRectView { CursorRectView(frame: .zero) }
+    func updateNSView(_ nsView: CursorRectView, context: Context) {
+        nsView.window?.invalidateCursorRects(for: nsView)
     }
 }
 
@@ -61,12 +76,10 @@ private struct AboutView: View {
                 } label: {
                     Text("@kvn1351")
                         .fontWeight(.medium)
-                        .foregroundStyle(Color(red: 0.20, green: 0.50, blue: 1.0))
+                        .foregroundStyle(Color(nsColor: .linkColor))
+                        .overlay(PointingHandCursorView())
                 }
                 .buttonStyle(.plain)
-                .onHover { hovering in
-                    if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-                }
                 .help("Open github.com/kvn1351")
                 Text("with ❤️")
                     .foregroundStyle(.secondary)
@@ -96,11 +109,9 @@ private struct AboutView: View {
                     Capsule(style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8)
                 )
+                .overlay(PointingHandCursorView())
             }
             .buttonStyle(.plain)
-            .onHover { hovering in
-                if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-            }
             .help("Open github.com/kvn1351/miniGem")
             .padding(.top, 4)
         }
@@ -123,15 +134,7 @@ final class AboutWindowController: NSObject {
         win.appearance = NSApp.appearance
 
         if !win.isVisible {
-            if let parentWindow, parentWindow.isVisible {
-                let pf = parentWindow.frame
-                let wf = win.frame
-                let x = round(pf.midX - wf.width / 2)
-                let y = round(pf.midY - wf.height / 2)
-                win.setFrameOrigin(NSPoint(x: x, y: y))
-            } else {
-                win.center()
-            }
+            win.centerClamped(relativeTo: parentWindow)
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -143,14 +146,7 @@ final class AboutWindowController: NSObject {
     }
 
     func applyAppearance(mode: AppThemeMode) {
-        switch mode {
-        case .system:
-            window?.appearance = nil
-        case .light:
-            window?.appearance = NSAppearance(named: .aqua)
-        case .dark:
-            window?.appearance = NSAppearance(named: .darkAqua)
-        }
+        window?.appearance = mode.nsAppearance
     }
 
     private func ensureWindow() -> AboutModalWindow {
@@ -173,5 +169,37 @@ final class AboutWindowController: NSObject {
         win.contentView = NSHostingView(rootView: AboutView())
         self.window = win
         return win
+    }
+}
+
+extension NSWindow {
+    func centerClamped(relativeTo parentWindow: NSWindow?) {
+        let targetScreen = parentWindow?.screen ?? screen ?? NSScreen.main
+        var origin: NSPoint
+        if let parentWindow, parentWindow.isVisible {
+            let pf = parentWindow.frame
+            origin = NSPoint(
+                x: round(pf.midX - frame.width / 2),
+                y: round(pf.midY - frame.height / 2)
+            )
+        } else if let visible = targetScreen?.visibleFrame {
+            origin = NSPoint(
+                x: round(visible.midX - frame.width / 2),
+                y: round(visible.midY - frame.height / 2)
+            )
+        } else {
+            center()
+            return
+        }
+
+        if let visible = targetScreen?.visibleFrame {
+            let minX = visible.minX + 12
+            let maxX = max(minX, visible.maxX - frame.width - 12)
+            let minY = visible.minY + 12
+            let maxY = max(minY, visible.maxY - frame.height - 12)
+            origin.x = min(max(origin.x, minX), maxX)
+            origin.y = min(max(origin.y, minY), maxY)
+        }
+        setFrameOrigin(origin)
     }
 }
