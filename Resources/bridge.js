@@ -161,16 +161,17 @@
       max-width: 100% !important;
       box-sizing: border-box !important;
     }
-    /* Keep inset sidebar buttons/rows cleanly inside symmetric 12px left & right margins at ALL sidebar widths */
-    [data-minigem-sidebar="1"] [data-minigem-sidebar-row="1"] {
-      min-width: 0 !important;
-      max-width: calc(var(--minigem-live-sidebar-w, 280px) - 24px) !important;
-      box-sizing: border-box !important;
-    }
-    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-inset="1"] {
+    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-inset="1"]:not([data-minigem-sidebar-row="1"]) {
       width: 100% !important;
       min-width: 0 !important;
       max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    /* Keep inset sidebar buttons/rows cleanly inside symmetric 12px left & right margins at ALL sidebar widths */
+    [data-minigem-sidebar="1"] [data-minigem-sidebar-row="1"],
+    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-row="1"] {
+      min-width: 0 !important;
+      max-width: calc(var(--minigem-live-sidebar-w, 280px) - 24px) !important;
       box-sizing: border-box !important;
     }
     [data-minigem-pane-offset="1"] {
@@ -522,6 +523,8 @@
             && [...parent.querySelectorAll('button, gem-icon-button, [role="button"]')]
               .some(b => b !== child && !child.contains(b));
           if (hasSiblingActionBtn) {
+            parent.removeAttribute('data-minigem-sidebar-inset');
+            parent.removeAttribute('data-minigem-sidebar-fill');
             parent.setAttribute('data-minigem-sidebar-row', '1');
             continue;
           }
