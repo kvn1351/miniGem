@@ -1406,6 +1406,18 @@
       applyThemeClasses(value);
       return '';
     }
+    if (action === 'get-settings') {
+      const bridge = globalThis.__miniGemSettingsBridge;
+      if (!bridge) return '';
+      const state = await bridge.getState(Boolean(value));
+      return JSON.stringify(state);
+    }
+    if (action === 'update-settings') {
+      const bridge = globalThis.__miniGemSettingsBridge;
+      if (!bridge) return '';
+      bridge.updatePrefs(value);
+      return '';
+    }
     if (!isChat()) return 'Open a Gemini chat first.';
     if (action === 'upload-access') return signIn() ? 'sign-in-required' : '';
     if (action === 'sign-in') {

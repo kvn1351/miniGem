@@ -54,6 +54,8 @@ final class FloatingAssistantPanel: NSPanel {
     var onNewChatShortcut: (() -> Void)?
     var onOpenInMainShortcut: (() -> Void)?
     var onToggleThemeShortcut: (() -> Void)?
+    var onOpenSettingsShortcut: (() -> Void)?
+    var matchesToggleThemeEvent: ((NSEvent) -> Bool)?
 
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint = .zero
@@ -159,6 +161,11 @@ final class FloatingAssistantPanel: NSPanel {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased()
 
+        if matchesToggleThemeEvent?(event) == true {
+            onToggleThemeShortcut?()
+            return true
+        }
+
         if flags == .command {
             switch chars {
             case "v":
@@ -180,6 +187,9 @@ final class FloatingAssistantPanel: NSPanel {
             case "o":
                 onOpenInMainShortcut?()
                 return true
+            case ",":
+                onOpenSettingsShortcut?()
+                return true
             case "w":
                 onEscape?()
                 return true
@@ -188,10 +198,6 @@ final class FloatingAssistantPanel: NSPanel {
             }
         } else if flags == [.command, .shift] {
             if chars == "z", NSApp.sendAction(Selector(("redo:")), to: nil, from: self) { return true }
-            if chars == "l" {
-                onToggleThemeShortcut?()
-                return true
-            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -211,6 +217,8 @@ final class QuickOverlayController: ObservableObject {
     var onOpenInMainWindow: ((URL?) -> Void)?
     var onRequestSignIn: (() -> Void)?
     var onToggleTheme: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var matchesToggleThemeEvent: ((NSEvent) -> Bool)?
     var onWillActivateOverlayOnly: (() -> Void)?
     var onDidActivateOverlayOnly: (() -> Void)?
 
@@ -268,6 +276,12 @@ final class QuickOverlayController: ObservableObject {
         }
         panel.onToggleThemeShortcut = { [weak self] in
             self?.onToggleTheme?()
+        }
+        panel.onOpenSettingsShortcut = { [weak self] in
+            self?.onOpenSettings?()
+        }
+        panel.matchesToggleThemeEvent = { [weak self] event in
+            self?.matchesToggleThemeEvent?(event) ?? false
         }
 
         let rootView = QuickOverlayHostView(controller: self)

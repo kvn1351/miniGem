@@ -15,11 +15,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private let world = WKContentWorld.world(name: "miniGem")
     private let home = URL(string: "https://gemini.google.com/app")!
     private let overlay = QuickOverlayController()
+    private let shortcutStore = ShortcutStore()
+    private let settingsStore = SettingsStore()
+    private lazy var settingsController = SettingsWindowController(store: settingsStore, shortcuts: shortcutStore)
     private var hotKeys: HotKeys?
     private var screenshotTask: Task<Void, Never>?
     private var lastLoadedHost: String?
     private var themeButton: NSButton?
     private var themeMenuItem: NSMenuItem?
+    private var overlayMenuItem: NSMenuItem?
+    private var screenshotAreaMenuItem: NSMenuItem?
+    private var screenshotActiveAppMenuItem: NSMenuItem?
     private var isDarkMode: Bool = true
     private var hasExplicitThemeOverride = false
 
@@ -78,6 +84,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         controller.add(self, contentWorld: world, name: "miniGemLayout")
         controller.add(self, contentWorld: world, name: "miniGemWindowDrag")
         controller.add(self, contentWorld: world, name: "miniGemProxyImage")
+        controller.add(self, contentWorld: world, name: "miniGemOpenSettings")
 
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -123,6 +130,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         overlay.onToggleTheme = { [weak self] in
             self?.toggleTheme()
         }
+        overlay.onOpenSettings = { [weak self] in
+            self?.settings()
+        }
+        overlay.matchesToggleThemeEvent = { [weak self] event in
+            guard let self, let combo = self.shortcutStore.combo(for: .toggleTheme) else { return false }
+            return KeyCombo(event: event) == combo
+        }
         overlay.onWillActivateOverlayOnly = { [weak self] in
             guard let self else { return }
             self.window.suppressMain = true
@@ -132,8 +146,25 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             self?.window.suppressMain = false
         }
 
+        settingsStore.onLoadFromWeb = { [weak self] includePicker in
+            guard let self else { return nil }
+            return await self.loadSettingsFromWeb(includePickerOptions: includePicker)
+        }
+        settingsStore.onApplyPatchToWeb = { [weak self] patch in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.pushSettingsPatchToWeb(patch)
+            }
+        }
+        settingsStore.onSetDarkMode = { [weak self] dark in
+            guard let self else { return }
+            self.hasExplicitThemeOverride = true
+            UserDefaults.standard.set(dark ? "dark" : "light", forKey: "miniGemTheme")
+            self.applyAppAppearance(isDark: dark, pushToWeb: true)
+        }
+
         makeMenu()
-        hotKeys = HotKeys { [weak self] id in
+        hotKeys = HotKeys(bindings: shortcutStore.globalBindings()) { [weak self] id in
             Task { @MainActor in
                 switch id {
                 case 1:
@@ -147,17 +178,34 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                 }
             }
         }
+        shortcutStore.conflicts = hotKeys?.conflicts ?? [:]
+        syncMenuShortcuts()
+
+        shortcutStore.onBindingsChanged = { [weak self] in
+            guard let self else { return }
+            self.shortcutStore.conflicts = self.hotKeys?.reload(bindings: self.shortcutStore.globalBindings()) ?? [:]
+            self.syncMenuShortcuts()
+        }
+        shortcutStore.onRecordingStateChanged = { [weak self] isRecording in
+            guard let self else { return }
+            if isRecording {
+                self.hotKeys?.suspend()
+            } else {
+                self.shortcutStore.conflicts = self.hotKeys?.resume() ?? [:]
+            }
+        }
 
         showMainWindow()
         web.load(URLRequest(url: home))
 
-        // Pre-warm the overlay's backing Gemini session shortly after launch so ⌥Space is instant
+        // Pre-warm the overlay's backing Gemini session shortly after launch so the quick overlay is instant
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
             self?.overlay.warmUp()
         }
 
         if let conflicts = hotKeys?.conflicts, !conflicts.isEmpty {
-            alert("Global shortcut unavailable: \(conflicts.joined(separator: ", ")). Free it in System Settings → Keyboard → Keyboard Shortcuts, then reopen miniGem. The Chat menu still works.")
+            let labels = ShortcutAction.allCases.compactMap { conflicts[$0] }
+            alert("Global shortcut unavailable: \(labels.joined(separator: ", ")). You can change shortcuts in Settings → Shortcuts (⌘,) or free them in System Settings → Keyboard → Keyboard Shortcuts.")
         }
     }
 
@@ -169,7 +217,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             return submenu
         }
         let app = menu("miniGem")
-        app.addItem(withTitle: "Gemini Refined Settings…", action: #selector(settings), keyEquivalent: ",")
+        app.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",")
         let themeItem = app.addItem(withTitle: isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode", action: #selector(toggleTheme), keyEquivalent: "l")
         themeItem.keyEquivalentModifierMask = [.command, .shift]
         themeMenuItem = themeItem
@@ -179,9 +227,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
         let chat = menu("Chat")
         chat.addItem(withTitle: "New Chat", action: #selector(newChat), keyEquivalent: "n")
-        chat.addItem(withTitle: "Quick Assistant Overlay", action: #selector(toggleQuickOverlay), keyEquivalent: " ").keyEquivalentModifierMask = .option
-        chat.addItem(withTitle: "Screenshot to Quick Overlay", action: #selector(screenshotToOverlay), keyEquivalent: "2").keyEquivalentModifierMask = [.command, .shift]
-        chat.addItem(withTitle: "Screenshot Active App to Quick Overlay", action: #selector(screenshotActiveAppToOverlay), keyEquivalent: "3").keyEquivalentModifierMask = [.command, .shift]
+        let overlayItem = chat.addItem(withTitle: "Quick Assistant Overlay", action: #selector(toggleQuickOverlay), keyEquivalent: " ")
+        overlayItem.keyEquivalentModifierMask = .option
+        overlayMenuItem = overlayItem
+        let areaItem = chat.addItem(withTitle: "Screenshot Area to Quick Overlay", action: #selector(screenshotToOverlay), keyEquivalent: "2")
+        areaItem.keyEquivalentModifierMask = [.command, .shift]
+        screenshotAreaMenuItem = areaItem
+        let activeAppItem = chat.addItem(withTitle: "Screenshot Active App to Quick Overlay", action: #selector(screenshotActiveAppToOverlay), keyEquivalent: "3")
+        activeAppItem.keyEquivalentModifierMask = [.command, .shift]
+        screenshotActiveAppMenuItem = activeAppItem
         chat.addItem(NSMenuItem.separator())
         chat.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r")
         chat.addItem(withTitle: "Close Window", action: #selector(closeWindow), keyEquivalent: "w")
@@ -218,7 +272,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     @objc private func closeWindow() {
-        if overlay.isVisible && !window.isKeyWindow {
+        if settingsController.isVisible && NSApp.keyWindow != window && !overlay.isKeyWindow {
+            settingsController.close()
+        } else if overlay.isVisible && !window.isKeyWindow {
             overlay.hide()
         } else {
             window.close()
@@ -235,8 +291,56 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     @objc private func settings() {
-        showMainWindow()
-        Task { await self.performAction("settings") }
+        if overlay.isVisible {
+            overlay.hide(restorePreviousApp: false)
+        }
+        settingsController.show(relativeTo: window.isVisible ? window : nil)
+    }
+
+    private func syncMenuShortcuts() {
+        func apply(_ combo: KeyCombo?, to item: NSMenuItem?) {
+            guard let item else { return }
+            if let combo {
+                item.keyEquivalent = combo.menuKeyEquivalent
+                item.keyEquivalentModifierMask = combo.modifierFlags
+            } else {
+                item.keyEquivalent = ""
+                item.keyEquivalentModifierMask = []
+            }
+        }
+        apply(shortcutStore.combo(for: .toggleOverlay), to: overlayMenuItem)
+        apply(shortcutStore.combo(for: .screenshotArea), to: screenshotAreaMenuItem)
+        apply(shortcutStore.combo(for: .screenshotActiveApp), to: screenshotActiveAppMenuItem)
+        apply(shortcutStore.combo(for: .toggleTheme), to: themeMenuItem)
+        updateThemeButtonIcon()
+    }
+
+    private func loadSettingsFromWeb(includePickerOptions: Bool) async -> [String: Any]? {
+        do {
+            let result = try await web.callAsyncJavaScript(
+                "return await globalThis.miniGem('get-settings', value)",
+                arguments: ["value": includePickerOptions],
+                in: nil,
+                contentWorld: world
+            )
+            guard let json = result as? String, !json.isEmpty,
+                  let data = json.data(using: .utf8),
+                  let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return nil
+            }
+            return parsed
+        } catch {
+            return nil
+        }
+    }
+
+    private func pushSettingsPatchToWeb(_ patch: [String: Any]) async {
+        _ = try? await web.callAsyncJavaScript(
+            "return await globalThis.miniGem('update-settings', value)",
+            arguments: ["value": patch],
+            in: nil,
+            contentWorld: world
+        )
     }
 
     @objc private func toggleTheme() {
@@ -276,7 +380,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         themeButton?.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Toggle Dark/Light Mode")?
             .withSymbolConfiguration(config)
         themeButton?.contentTintColor = isDarkMode ? NSColor.white.withAlphaComponent(0.75) : NSColor.black.withAlphaComponent(0.70)
-        themeButton?.toolTip = isDarkMode ? "Switch to Light Mode (⇧⌘L)" : "Switch to Dark Mode (⇧⌘L)"
+        let themeShortcut = shortcutStore.combo(for: .toggleTheme)?.displayString
+        let suffix = themeShortcut.map { " (\($0))" } ?? ""
+        themeButton?.toolTip = (isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode") + suffix
         themeMenuItem?.title = isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"
     }
 
@@ -287,6 +393,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         window.appearance = appearance
         backdrop.updateAppearance(isDark: isDark)
         overlay.applyAppearance(isDark: isDark)
+        settingsController.applyAppearance(isDark: isDark)
+        settingsStore.syncDarkMode(isDark)
         updateThemeButtonIcon()
         if pushToWeb {
             Task {
@@ -487,6 +595,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     // MARK: - WKScriptMessageHandler (Main Window Glass Sidebar, Drag & Image Proxy)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "miniGemOpenSettings" {
+            settings()
+            return
+        }
         if message.name == "miniGemWindowDrag" {
             if let event = NSApp.currentEvent {
                 window.performDrag(with: event)

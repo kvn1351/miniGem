@@ -1484,8 +1484,131 @@ function pick(o) {
       });
   };
 
+  const readCurrentPrefs = () => ({
+    model: model(),
+    thinking: thinking(),
+    codeTheme: codeTheme(),
+    tableStyle: tableStyle(),
+    chatFont: GM_getValue('chatFont', ''),
+    chatFontSize: fontSize('chatFontSize', 16),
+    chatCustomFont: GM_getValue('chatCustomFont', ''),
+    codeFont: GM_getValue('codeFont', 'default'),
+    codeFontSize: fontSize('codeFontSize', 12),
+    codeCustomFont: GM_getValue('codeCustomFont', ''),
+    widerResponses: widerResponses(),
+    responseWidth: responseWidth(),
+    hideComposerFade: hideComposerFade(),
+    glassEffects: glassEffectsEnabled(),
+    liquidGlassInput: readPref('liquidGlassInput', true),
+    liquidGlassMenus: readPref('liquidGlassMenus', true),
+    alwaysExpandMessages: alwaysExpandMessages(),
+    hideFeedback: hideFeedback(),
+    hideTooltips: hideTooltips(),
+    hideGetApp: hideGetApp(),
+    hideActivity: hideActivity(),
+    hideLocation: hideLocation(),
+    showHigherLimits: showHigherLimits(),
+  });
+
+  const readPickerChoices = async () => {
+    await defaultsApplied;
+    const deadline = Date.now() + 6000;
+    const waitHere = async find => {
+      while (Date.now() < deadline) {
+        const value = find();
+        if (value) return value;
+        await sleep(80);
+      }
+      return null;
+    };
+    const button = await waitHere(picker);
+    if (!button) return { models: [], thinkingLevels: [], pickerError: 'Model picker not found yet. Open a Gemini chat and click refresh.' };
+
+    const conceal = document.createElement('style');
+    conceal.textContent = 'bard-mode-switcher .cdk-overlay-popover, .cdk-overlay-pane:has([data-mode-id]) { opacity: 0 !important; pointer-events: none !important; }';
+    document.head.append(conceal);
+    const opened = button.getAttribute('aria-expanded') !== 'true';
+    try {
+      if (opened) setPickerOpen(button, true);
+      const models = await waitHere(() => {
+        const items = showModelOptions();
+        return items.length ? items.map(el => ({
+          name: label(el),
+          description: (el.innerText || '').split('\n').map(s => s.trim()).filter(Boolean).join(' — '),
+          disabled: el.getAttribute('aria-disabled') === 'true' || el.dataset.modeId?.startsWith('upsell_'),
+        })) : null;
+      });
+      if (!models) {
+        return { models: [], thinkingLevels: [], pickerError: 'Could not read models from Gemini picker.' };
+      }
+      let thinkingLevels = [];
+      const submenu = [...document.querySelectorAll('[role="menuitem"]')]
+        .find(el => visible(el) && el.getAttribute('value') === 'thinking_level');
+      if (submenu) {
+        let lastClick = 0;
+        thinkingLevels = await waitHere(() => {
+          if (submenu.getAttribute('aria-expanded') !== 'true' && Date.now() - lastClick >= 260) {
+            lastClick = Date.now();
+            submenu.click();
+          }
+          const items = options().filter(el => !el.hasAttribute('data-mode-id'));
+          return items.length ? items.map(el => ({
+            name: label(el),
+            disabled: el.getAttribute('aria-disabled') === 'true',
+          })) : null;
+        }) || [];
+      }
+      return { models, thinkingLevels, pickerError: '' };
+    } finally {
+      if (opened) setPickerOpen(button, false);
+      const closeDeadline = Date.now() + 800;
+      while (options().length && Date.now() < closeDeadline) {
+        await sleep(25);
+      }
+      conceal.remove();
+    }
+  };
+
+  globalThis.__miniGemSettingsBridge = {
+    async getState(includePickerOptions) {
+      const prefs = readCurrentPrefs();
+      if (!includePickerOptions) return { prefs };
+      const extra = await readPickerChoices();
+      return { prefs, ...extra };
+    },
+    updatePrefs(patch) {
+      if (!patch || typeof patch !== 'object') return;
+      for (const [k, v] of Object.entries(patch)) {
+        GM_setValue(k, v);
+      }
+      if ('widerResponses' in patch || 'responseWidth' in patch) {
+        applyResponseWidth(widerResponses(), responseWidth());
+        applyTableStyle(tableStyle());
+      }
+      if ('tableStyle' in patch) applyTableStyle(tableStyle());
+      if ('hideComposerFade' in patch) applyComposerFade(hideComposerFade());
+      if ('glassEffects' in patch || 'liquidGlassInput' in patch || 'liquidGlassMenus' in patch) applyLiquidGlass();
+      if ('alwaysExpandMessages' in patch) applyExpandMessages(alwaysExpandMessages());
+      if ('hideFeedback' in patch) applyFeedbackVisibility(hideFeedback());
+      if ('hideTooltips' in patch) applyTooltipVisibility(hideTooltips());
+      if ('hideGetApp' in patch) applyGetAppVisibility(hideGetApp());
+      if ('hideActivity' in patch || 'hideLocation' in patch) applySidebarFooterVisibility();
+      if ('showHigherLimits' in patch) applyHigherLimitsIndicator(showHigherLimits());
+      if ('codeTheme' in patch) applyCodeTheme(codeTheme());
+      if ('chatFont' in patch || 'chatFontSize' in patch || 'chatCustomFont' in patch
+        || 'codeFont' in patch || 'codeFontSize' in patch || 'codeCustomFont' in patch) {
+        applyFonts();
+      }
+      if ('model' in patch || 'thinking' in patch) queueDefaults();
+    },
+  };
+
   // Read only the choices Gemini actually renders for this account.
   async function showSettings() {
+    if (window.webkit?.messageHandlers?.miniGemOpenSettings) {
+      window.webkit.messageHandlers.miniGemOpenSettings.postMessage({});
+      return;
+    }
     await defaultsApplied;
     if (document.getElementById('gemini-defaults-dialog')) return;
     const deadline = Date.now() + 10000;
@@ -1964,7 +2087,7 @@ function pick(o) {
       badgeWrap.className = 'menu-entry-with-badge';
       const labelSpan = document.createElement('span');
       labelSpan.className = 'gds-body-s gem-menu-item-label';
-      labelSpan.textContent = 'Gemini Refined';
+      labelSpan.textContent = 'Settings';
       badgeWrap.append(labelSpan);
       textSpan.append(iconWrap, badgeWrap);
       item.append(textSpan);
@@ -1972,7 +2095,7 @@ function pick(o) {
       item.className = 'gr-gem-menu-item';
       const labelSpan = document.createElement('span');
       labelSpan.className = 'gr-settings-label';
-      labelSpan.textContent = 'Gemini Refined';
+      labelSpan.textContent = 'Settings';
       // Match sibling gem-menu-item spacing and typography dynamically.
       const sibling = container.querySelector('gem-menu-item, [role="menuitem"]');
       const siblingBox = sibling?.querySelector('gem-menu-item-content') || sibling;
