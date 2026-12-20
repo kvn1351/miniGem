@@ -225,7 +225,7 @@
 
     /* Push full-screen image/file preview lightbox headers below the macOS traffic lights */
     [data-minigem-lightbox-header="1"] {
-      transform: translateY(36px) !important;
+      transform: translateY(38px) !important;
     }
 
     /* Fix stray top-left bullet dot: ensure ul li establishes the positioning context for gemini-refined's ::before bullet */
@@ -918,25 +918,29 @@
       resizerEl.style.pointerEvents = hasOpenOverlay ? 'none' : 'auto';
     }
 
-    // Offset full-screen image/file preview lightbox headers below macOS traffic lights + theme button
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    document.querySelectorAll('.cdk-overlay-pane, [role="dialog"]').forEach((overlay) => {
-      const or = overlay.getBoundingClientRect();
-      if (or.width < vw * 0.75 || or.height < vh * 0.75 || or.top > 12) return;
-      if (overlay.querySelector('[data-minigem-lightbox-header="1"]')) return;
-
-      // Find any top-left back/close button colliding with the macOS traffic lights
-      const topLeftBtn = [...overlay.querySelectorAll('button, [role="button"], gem-icon-button')].find((btn) => {
-        const br = btn.getBoundingClientRect();
-        return br.width > 0 && br.height > 0 && br.top < 36 && br.left < 120;
-      });
-      if (!topLeftBtn) return;
-
-      // Walk up to the lightbox's top header/toolbar row (height <= 96px)
-      let header = topLeftBtn;
-      let cur = topLeftBtn.parentElement;
-      while (cur && cur !== overlay && overlay.contains(cur)) {
+    // Offset any full-screen image/file preview lightbox header colliding with the top-left macOS traffic lights.
+    // Probes geometry directly so it works whether the lightbox mounts in .cdk-overlay-pane, chat-app, or Shadow DOM.
+    const probePoints = [[28, 24], [44, 24], [60, 24], [36, 18], [52, 30]];
+    let collidingBtn = null;
+    for (const [px, py] of probePoints) {
+      for (const el of document.elementsFromPoint(px, py)) {
+        if (el === document.documentElement || el === document.body) continue;
+        if (el.closest?.('[data-minigem-sidebar="1"], [data-minigem-logo="1"], [data-minigem-lightbox-header="1"]')) continue;
+        const btn = el.closest?.('button, [role="button"], gem-icon-button');
+        if (btn && !btn.closest?.('[data-minigem-sidebar="1"], [data-minigem-logo="1"], [data-minigem-lightbox-header="1"]')) {
+          const br = btn.getBoundingClientRect();
+          if (br.width >= 16 && br.height >= 16 && br.top < 36 && br.left < 120) {
+            collidingBtn = btn;
+            break;
+          }
+        }
+      }
+      if (collidingBtn) break;
+    }
+    if (collidingBtn) {
+      let header = collidingBtn;
+      let cur = collidingBtn.parentElement;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
         const cr = cur.getBoundingClientRect();
         if (cr.height <= 96 && cr.top < 36) {
           header = cur;
@@ -946,7 +950,7 @@
         cur = cur.parentElement;
       }
       header.setAttribute('data-minigem-lightbox-header', '1');
-    });
+    }
 
     if (!glassMenusAllowed()) {
       document.querySelectorAll('[data-minigem-glass-popover="1"]').forEach(el => el.removeAttribute('data-minigem-glass-popover'));
