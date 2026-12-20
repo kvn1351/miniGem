@@ -320,15 +320,50 @@
     return { turns, generating };
   };
 
+  // Traverses both light DOM and any open Shadow DOM (e.g., <gem-icon-button>, <gem-menu-item>)
+  const queryAllDeep = (root, selector) => {
+    const results = [];
+    const seen = new Set();
+    const visit = (node) => {
+      if (!node || seen.has(node)) return;
+      seen.add(node);
+      if (node.querySelectorAll) {
+        for (const el of node.querySelectorAll(selector)) {
+          if (!seen.has(el)) results.push(el);
+        }
+        for (const el of node.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      }
+    };
+    visit(root);
+    return results;
+  };
+
+  const clickControl = (el) => {
+    if (!el) return;
+    const innerBtn = el.shadowRoot?.querySelector('button, [role="button"], [role="menuitem"]');
+    const target = innerBtn || el;
+    target.scrollIntoView?.({ block: 'center' });
+    target.click();
+  };
+
+  const isDisabledControl = (el) => {
+    if (!el) return true;
+    if (el.disabled || el.getAttribute?.('aria-disabled') === 'true') return true;
+    const inner = el.shadowRoot?.querySelector('button');
+    return Boolean(inner && (inner.disabled || inner.getAttribute('aria-disabled') === 'true'));
+  };
+
   const findActiveTtsStopButton = () => {
-    const candidates = [
-      ...document.querySelectorAll(
-        'tts-control button, model-response button[aria-label], .response-container-footer button[aria-label], button[data-test-id*="tts" i], button[data-test-id*="audio" i]'
-      ),
-    ];
+    const candidates = queryAllDeep(
+      document,
+      'tts-control button, tts-control gem-icon-button, model-response button[aria-label], model-response gem-icon-button, .response-container-footer button[aria-label], button[data-test-id*="tts" i], button[data-test-id*="audio" i]'
+    );
     return candidates.find((btn) => {
-      if (!btn.getClientRects().length || btn.disabled) return false;
-      const label = (btn.getAttribute('aria-label') || btn.textContent || '').trim();
+      if (!btn.getClientRects().length || isDisabledControl(btn)) return false;
+      const innerLabel = btn.shadowRoot?.querySelector('button')?.getAttribute('aria-label') || '';
+      const label = (btn.getAttribute('aria-label') || innerLabel || btn.textContent || '').trim();
       return /^(pause|stop|stop listening|pause audio|pause reading|mute)$/i.test(label)
         || /\b(pause|stop)\b.*\b(listen|audio|speech|reading|tts)\b/i.test(label);
     }) || null;
@@ -342,7 +377,7 @@
 
   const stopOfficialListen = () => {
     const stopBtn = findActiveTtsStopButton();
-    if (stopBtn) stopBtn.click();
+    if (stopBtn) clickControl(stopBtn);
     document.querySelectorAll('audio').forEach((a) => {
       try {
         a.pause();
@@ -368,54 +403,90 @@
     if (!container) return 'Reply not found.';
     const modelEl = container.querySelector('model-response') || container;
 
+    // Reveal hover-only action bars inside the hidden backing WebView
+    modelEl.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    modelEl.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    container.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+
     // 1. If Gemini already renders a direct Listen button on this reply, click it
-    const directListen = [...modelEl.querySelectorAll('tts-control button, button[aria-label]')].find((btn) => {
-      if (!btn.getClientRects().length || btn.disabled) return false;
-      const label = (btn.getAttribute('aria-label') || '').trim();
+    const directListen = queryAllDeep(modelEl, 'tts-control button, tts-control gem-icon-button, button[aria-label], gem-icon-button[aria-label]').find((btn) => {
+      if (!btn.getClientRects().length || isDisabledControl(btn)) return false;
+      const innerLabel = btn.shadowRoot?.querySelector('button')?.getAttribute('aria-label') || '';
+      const label = (btn.getAttribute('aria-label') || innerLabel || '').trim();
       return /^listen$/i.test(label) || /^read aloud$/i.test(label);
     });
     if (directListen) {
-      directListen.scrollIntoView({ block: 'center' });
-      directListen.click();
+      clickControl(directListen);
       return '';
     }
 
     // 2. Otherwise open the 3-dot More menu on this specific reply and click official "Listen"
     const findMoreButton = () => {
-      const footer = modelEl.querySelector('message-actions, .response-container-footer, .buttons-container-v2') || modelEl;
-      const explicit = footer.querySelector(
-        'button[data-test-id="more-menu-button"], button[aria-label*="More" i], button[aria-label*="Show more" i], button[mattooltip*="More" i]'
-      );
-      if (explicit && explicit.getClientRects().length && !explicit.disabled) return explicit;
+      const footer = modelEl.querySelector('message-actions, .response-container-footer, .buttons-container-v2')
+        || container.querySelector('message-actions, .response-container-footer, .buttons-container-v2')
+        || modelEl;
 
-      const buttons = [...footer.querySelectorAll('button')].filter(b => b.getClientRects().length && !b.disabled);
-      const byIcon = buttons.find((b) => {
-        const iconText = (b.querySelector('mat-icon')?.textContent || '').trim().toLowerCase();
-        const fontIcon = (b.querySelector('mat-icon')?.getAttribute('fonticon') || '').toLowerCase();
-        return iconText === 'more_vert' || iconText === 'more_horiz' || fontIcon === 'more_vert' || fontIcon === 'more_horiz';
+      const controls = queryAllDeep(footer, 'gem-icon-button, button, [role="button"]')
+        .filter((el) => {
+          if (isDisabledControl(el)) return false;
+          // Exclude inner shadow <button> if its host <gem-icon-button> is also present
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+
+      const readMeta = (el) => {
+        const innerBtn = el.shadowRoot?.querySelector('button');
+        const aria = (el.getAttribute('aria-label') || innerBtn?.getAttribute('aria-label') || '').toLowerCase();
+        const testId = (el.getAttribute('data-test-id') || innerBtn?.getAttribute('data-test-id') || '').toLowerCase();
+        const tooltip = (el.getAttribute('mattooltip') || el.getAttribute('title') || innerBtn?.getAttribute('title') || '').toLowerCase();
+        const iconEl = el.querySelector('mat-icon') || el.shadowRoot?.querySelector('mat-icon');
+        const iconText = (iconEl?.textContent || '').trim().toLowerCase();
+        const fontIcon = (iconEl?.getAttribute('fonticon') || '').toLowerCase();
+        return { aria, testId, tooltip, iconText, fontIcon };
+      };
+
+      const explicit = controls.find((el) => {
+        const m = readMeta(el);
+        return m.testId.includes('more')
+          || m.aria.includes('more')
+          || m.tooltip.includes('more')
+          || m.iconText === 'more_vert'
+          || m.iconText === 'more_horiz'
+          || m.fontIcon === 'more_vert'
+          || m.fontIcon === 'more_horiz';
       });
-      if (byIcon) return byIcon;
-      // Fallback: last visible icon button in the reply's action bar
-      return buttons.length ? buttons[buttons.length - 1] : null;
+      if (explicit) return explicit;
+
+      // Fallback: look specifically inside message-actions / buttons-container-v2 for the last icon button (⋯)
+      const actionBar = modelEl.querySelector('message-actions, .buttons-container-v2, .response-container-footer')
+        || container.querySelector('message-actions, .buttons-container-v2, .response-container-footer');
+      if (actionBar) {
+        const barButtons = queryAllDeep(actionBar, 'gem-icon-button, button, [role="button"]')
+          .filter(el => !isDisabledControl(el) && el.getBoundingClientRect().width > 0);
+        if (barButtons.length) return barButtons[barButtons.length - 1];
+      }
+      return null;
     };
 
     const moreBtn = await wait(findMoreButton, 4000);
     if (!moreBtn) return 'Listen menu unavailable for this reply.';
 
-    moreBtn.scrollIntoView({ block: 'center' });
-    moreBtn.click();
+    clickControl(moreBtn);
 
     const findListenMenuItem = () => {
-      const roots = document.querySelectorAll('.cdk-overlay-pane, [role="menu"], gem-menu, .mat-mdc-menu-panel');
+      const roots = [
+        ...document.querySelectorAll('.cdk-overlay-pane, [role="menu"], gem-menu, .mat-mdc-menu-panel'),
+        ...(() => { try { return [...document.querySelectorAll('[popover]:popover-open')]; } catch (_) { return []; } })(),
+      ];
       for (const root of roots) {
-        const items = root.querySelectorAll('[role="menuitem"], gem-menu-item, button, a, .mat-mdc-menu-item');
+        const items = queryAllDeep(root, '[role="menuitem"], gem-menu-item, button, a, .mat-mdc-menu-item');
         for (const item of items) {
-          if (!item.getClientRects().length) continue;
-          if (item.disabled || item.getAttribute('aria-disabled') === 'true') continue;
+          if (!item.getBoundingClientRect().width || isDisabledControl(item)) continue;
           const clone = item.cloneNode(true);
-          clone.querySelectorAll('mat-icon, svg, .cdk-visually-hidden').forEach(n => n.remove());
+          clone.querySelectorAll?.('mat-icon, svg, .cdk-visually-hidden').forEach(n => n.remove());
           const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
-          const aria = (item.getAttribute('aria-label') || '').trim();
+          const innerAria = item.shadowRoot?.querySelector('button')?.getAttribute('aria-label') || '';
+          const aria = (item.getAttribute('aria-label') || innerAria || '').trim();
           if (/^listen$/i.test(text) || /^listen$/i.test(aria) || /^read aloud$/i.test(text)) {
             return item;
           }
@@ -426,12 +497,11 @@
 
     const listenItem = await wait(findListenMenuItem, 3000);
     if (!listenItem) {
-      // Dismiss menu cleanly if Listen wasn't present
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
       return 'Listen option is unavailable for this reply.';
     }
 
-    listenItem.click();
+    clickControl(listenItem);
     return '';
   };
 
