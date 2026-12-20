@@ -83,36 +83,28 @@
       min-height: 0 !important;
       overflow-y: auto !important;
       overflow-x: hidden !important;
+      scrollbar-width: none !important;
     }
     [data-minigem-sidebar="1"] ::-webkit-scrollbar,
     [data-minigem-unified-scroll="1"]::-webkit-scrollbar {
-      width: 12px !important;
-      height: 12px !important;
+      display: none !important;
+      width: 0 !important;
+      height: 0 !important;
     }
-    [data-minigem-sidebar="1"] ::-webkit-scrollbar-track,
-    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-track,
-    [data-minigem-sidebar="1"] ::-webkit-scrollbar-corner,
-    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-corner {
-      background: transparent !important;
+    #minigem-sidebar-scrollbar {
+      position: fixed;
+      width: 5px;
+      border-radius: 999px;
+      background-color: var(--minigem-scrollbar-thumb, rgba(0, 0, 0, 0.42));
+      opacity: 0;
+      pointer-events: none;
+      z-index: 2147482999;
+      transition: opacity 220ms ease, background-color 120ms ease;
+      will-change: transform, opacity;
     }
-    [data-minigem-sidebar="1"] ::-webkit-scrollbar-thumb,
-    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb {
-      background-color: transparent !important;
-      border-radius: 999px !important;
-      border: 3.5px solid transparent !important;
-      border-right-width: 4.5px !important;
-      background-clip: padding-box !important;
-      min-height: 28px !important;
-    }
-    [data-minigem-unified-scroll="1"][data-minigem-scrolling="1"]::-webkit-scrollbar-thumb,
-    [data-minigem-sidebar="1"] [data-minigem-scrolling="1"]::-webkit-scrollbar-thumb {
-      background-color: var(--minigem-scrollbar-thumb, rgba(0, 0, 0, 0.36)) !important;
-    }
-    [data-minigem-sidebar="1"] ::-webkit-scrollbar-thumb:hover,
-    [data-minigem-sidebar="1"] ::-webkit-scrollbar-thumb:active,
-    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb:hover,
-    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb:active {
-      background-color: var(--minigem-scrollbar-thumb-hover, rgba(0, 0, 0, 0.56)) !important;
+    #minigem-sidebar-scrollbar.visible {
+      opacity: 1;
+      transition: opacity 70ms ease, background-color 120ms ease;
     }
     [data-minigem-unified-scroll="1"] > * {
       flex: 0 0 auto !important;
@@ -483,8 +475,8 @@
     const root = document.documentElement;
     root.style.setProperty('--minigem-main-surface', `rgb(${Math.round(surface.r)}, ${Math.round(surface.g)}, ${Math.round(surface.b)})`);
     root.style.setProperty('--minigem-divider-color', isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.09)');
-    root.style.setProperty('--minigem-scrollbar-thumb', isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(0, 0, 0, 0.36)');
-    root.style.setProperty('--minigem-scrollbar-thumb-hover', isDark ? 'rgba(255, 255, 255, 0.48)' : 'rgba(0, 0, 0, 0.56)');
+    root.style.setProperty('--minigem-scrollbar-thumb', isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(0, 0, 0, 0.42)');
+    root.style.setProperty('--minigem-scrollbar-thumb-hover', isDark ? 'rgba(255, 255, 255, 0.54)' : 'rgba(0, 0, 0, 0.60)');
     if (isDark !== lastReportedDark) {
       lastReportedDark = isDark;
       window.webkit?.messageHandlers?.miniGemLayout?.postMessage({ isDark });
@@ -614,17 +606,54 @@
     // 5. Wrap Notebooks + All together into ONE single scrollable container
     const unified = document.createElement('div');
     unified.setAttribute('data-minigem-unified-scroll', '1');
+
+    // True macOS-style overlay scrollbar thumb that appears smoothly only while scrolling + 750ms delta
+    let thumb = document.getElementById('minigem-sidebar-scrollbar');
+    if (!thumb) {
+      thumb = document.createElement('div');
+      thumb.id = 'minigem-sidebar-scrollbar';
+      document.body.appendChild(thumb);
+    }
+
     let scrollHideTimer = null;
-    const showScrollbarTemporarily = () => {
-      unified.setAttribute('data-minigem-scrolling', '1');
-      if (scrollHideTimer) clearTimeout(scrollHideTimer);
-      scrollHideTimer = setTimeout(() => {
-        unified.removeAttribute('data-minigem-scrolling');
-        scrollHideTimer = null;
-      }, 750);
+    const updateOverlayScrollbar = (reveal) => {
+      if (!unified.isConnected || !thumb) return;
+      const clientH = unified.clientHeight;
+      const scrollH = unified.scrollHeight;
+      if (scrollH <= clientH + 2) {
+        thumb.classList.remove('visible');
+        return;
+      }
+      const rect = unified.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 40) {
+        thumb.classList.remove('visible');
+        return;
+      }
+      const insetV = 4;
+      const trackH = Math.max(20, clientH - insetV * 2);
+      const thumbH = Math.max(28, Math.round((clientH / scrollH) * trackH));
+      const maxScroll = Math.max(1, scrollH - clientH);
+      const ratio = Math.min(1, Math.max(0, unified.scrollTop / maxScroll));
+      const top = rect.top + insetV + ratio * (trackH - thumbH);
+      const left = Math.round(rect.right - 10);
+
+      thumb.style.height = `${thumbH}px`;
+      thumb.style.left = `${left}px`;
+      thumb.style.top = '0px';
+      thumb.style.transform = `translateY(${Math.round(top)}px)`;
+
+      if (reveal) {
+        thumb.classList.add('visible');
+        if (scrollHideTimer) clearTimeout(scrollHideTimer);
+        scrollHideTimer = setTimeout(() => {
+          thumb.classList.remove('visible');
+          scrollHideTimer = null;
+        }, 750);
+      }
     };
-    unified.addEventListener('scroll', showScrollbarTemporarily, { passive: true });
-    unified.addEventListener('wheel', showScrollbarTemporarily, { passive: true });
+
+    unified.addEventListener('scroll', () => updateOverlayScrollbar(true), { passive: true });
+    unified.addEventListener('wheel', () => updateOverlayScrollbar(true), { passive: true });
     splitParent.insertBefore(unified, scrollableChildren[0]);
     for (const child of scrollableChildren) {
       unified.appendChild(child);
