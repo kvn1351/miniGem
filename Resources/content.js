@@ -2066,8 +2066,41 @@ function pick(o) {
       || document.querySelector('.mavatar-settings-button [aria-expanded="true"], [data-test-id="settings-and-help-button"][aria-expanded="true"]');
     if (trigger) trigger.dispatchEvent(esc());
   };
+  const settingsUpsellStyle = document.createElement('style');
+  settingsUpsellStyle.textContent = '[data-minigem-hide-upsell="1"] { display: none !important; }';
+  document.head.append(settingsUpsellStyle);
+
+  const hideSettingsUpgradeUpsell = menu => {
+    if (!menu || !isSettingsMenu(menu)) return;
+    const scope = menu.closest('.cdk-overlay-pane, [popover]') || menu;
+    const candidates = scope.querySelectorAll('a, button, [role="menuitem"], gem-menu-item, [class*="upsell"], [data-test-id*="upsell"]');
+    for (const el of candidates) {
+      if (el.hasAttribute('data-minigem-hide-upsell')) continue;
+      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!/\bupgrade\s+to\s+google\s+ai\b/i.test(text) && !/^upgrade\s+to\s+(?:gemini\s+advanced|google\s+ai)\b/i.test(text)) continue;
+      // Walk up through tight single-child wrappers inside the settings overlay so no empty footer padding remains
+      let target = el;
+      let cur = el.parentElement;
+      while (cur && cur !== scope && cur !== menu && !cur.matches('.mat-mdc-menu-content, gem-menu, [role="menu"]')) {
+        const otherItems = [...cur.querySelectorAll('a, button, [role="menuitem"], gem-menu-item')]
+          .filter(n => n !== el && !el.contains(n) && !n.hasAttribute('data-minigem-hide-upsell'));
+        if (otherItems.length > 0) break;
+        target = cur;
+        cur = cur.parentElement;
+      }
+      target.setAttribute('data-minigem-hide-upsell', '1');
+      // Also hide a trailing/leading divider immediately adjacent to an otherwise-empty upsell footer
+      const prev = target.previousElementSibling;
+      if (prev && prev.matches('hr, mat-divider, .mat-divider, [role="separator"]') && !target.nextElementSibling) {
+        prev.setAttribute('data-minigem-hide-upsell', '1');
+      }
+    }
+  };
+
   const injectSettingsMenuItem = menu => {
-    if (!visible(menu) || !isSettingsMenu(menu) || menu.querySelector('[data-gemini-refined-settings-item]')) return;
+    if (!visible(menu) || !isSettingsMenu(menu)) return;
+    hideSettingsUpgradeUpsell(menu);
+    if (menu.querySelector('[data-gemini-refined-settings-item]')) return;
     const isMatMenu = menu.matches('.mat-mdc-menu-panel');
     const container = (isMatMenu && menu.querySelector('.mat-mdc-menu-content')) || menu;
     const item = document.createElement('button');
