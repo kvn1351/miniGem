@@ -22,9 +22,11 @@ struct QuickOverlayView: View {
 
     let focusTrigger: Int
     let composerID: UUID
+    let isDarkMode: Bool
     let onSubmit: () -> Void
     let onNewChat: () -> Void
     let onOpenInMain: () -> Void
+    let onToggleTheme: () -> Void
     let onSignIn: () -> Void
     let onClose: () -> Void
     let onHeightChange: (CGFloat) -> Void
@@ -148,6 +150,16 @@ struct QuickOverlayView: View {
                 helpText: "Continue this thread in full Gemini (⌘O)",
                 action: onOpenInMain
             )
+
+            Button(action: onToggleTheme) {
+                Image(systemName: isDarkMode ? "sun.max" : "moon")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(.primary.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help(isDarkMode ? "Switch to Light Mode (⇧⌘L)" : "Switch to Dark Mode (⇧⌘L)")
 
             Button(action: onClose) {
                 Image(systemName: "xmark")

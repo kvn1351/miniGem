@@ -6,6 +6,7 @@ final class FloatingAssistantPanel: NSPanel {
     var onPasteImage: ((ComposerImage) -> Bool)?
     var onNewChatShortcut: (() -> Void)?
     var onOpenInMainShortcut: (() -> Void)?
+    var onToggleThemeShortcut: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -54,8 +55,12 @@ final class FloatingAssistantPanel: NSPanel {
             default:
                 break
             }
-        } else if flags == [.command, .shift], chars == "z" {
-            if NSApp.sendAction(Selector(("redo:")), to: nil, from: self) { return true }
+        } else if flags == [.command, .shift] {
+            if chars == "z", NSApp.sendAction(Selector(("redo:")), to: nil, from: self) { return true }
+            if chars == "l" {
+                onToggleThemeShortcut?()
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -67,11 +72,13 @@ final class QuickOverlayController: ObservableObject {
     let speech = SpeechInputController()
 
     @Published var draftText = ""
+    @Published var isDarkMode = true
     @Published private var focusTrigger = 0
     @Published private var composerID = UUID()
 
     var onOpenInMainWindow: ((URL?) -> Void)?
     var onRequestSignIn: (() -> Void)?
+    var onToggleTheme: (() -> Void)?
 
     private let panel: FloatingAssistantPanel
     private let panelWidth: CGFloat = 580
@@ -118,6 +125,9 @@ final class QuickOverlayController: ObservableObject {
         panel.onOpenInMainShortcut = { [weak self] in
             self?.openCurrentThreadInMain()
         }
+        panel.onToggleThemeShortcut = { [weak self] in
+            self?.onToggleTheme?()
+        }
 
         let rootView = QuickOverlayHostView(controller: self)
         let host = NSHostingView(rootView: rootView)
@@ -150,6 +160,11 @@ final class QuickOverlayController: ObservableObject {
     }
 
     var isVisible: Bool { panel.isVisible }
+
+    func applyAppearance(isDark: Bool) {
+        isDarkMode = isDark
+        panel.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+    }
 
     func warmUp() {
         engine.warmUpIfNeeded()
@@ -305,9 +320,11 @@ private struct QuickOverlayHostView: View {
             draftText: $controller.draftText,
             focusTrigger: controller.currentFocusTrigger,
             composerID: controller.currentComposerID,
+            isDarkMode: controller.isDarkMode,
             onSubmit: { controller.submit() },
             onNewChat: { controller.startNewChat() },
             onOpenInMain: { controller.openCurrentThreadInMain() },
+            onToggleTheme: { controller.onToggleTheme?() },
             onSignIn: { controller.requestSignIn() },
             onClose: { controller.hide() },
             onHeightChange: { controller.updateHeight($0) }

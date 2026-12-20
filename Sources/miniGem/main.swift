@@ -13,6 +13,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private var hotKeys: HotKeys?
     private var screenshotTask: Task<Void, Never>?
     private var lastLoadedHost: String?
+    private var themeButton: NSButton?
+    private var themeMenuItem: NSMenuItem?
+    private var isDarkMode: Bool = true
+    private var hasExplicitThemeOverride = false
+    private var lastSidebarWidth: CGFloat = 0
 
     override init() {
         window = NSWindow(
@@ -60,7 +65,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         web.autoresizingMask = [.width, .height]
         backdrop.addSubview(web)
         window.contentView = backdrop
+        installTitlebarThemeButton()
         window.center()
+
+        if let saved = UserDefaults.standard.string(forKey: "miniGemTheme"),
+           saved == "dark" || saved == "light" {
+            hasExplicitThemeOverride = true
+            isDarkMode = (saved == "dark")
+        } else {
+            isDarkMode = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        applyAppAppearance(isDark: isDarkMode, pushToWeb: false)
 
         overlay.onOpenInMainWindow = { [weak self] url in
             self?.openConversationInMainWindow(url)
@@ -69,6 +84,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             guard let self else { return }
             self.showMainWindow()
             Task { await self.performAction("sign-in") }
+        }
+        overlay.onToggleTheme = { [weak self] in
+            self?.toggleTheme()
         }
 
         makeMenu()
@@ -104,6 +122,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
         let app = menu("miniGem")
         app.addItem(withTitle: "Gemini Refined Settings…", action: #selector(settings), keyEquivalent: ",")
+        let themeItem = app.addItem(withTitle: isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode", action: #selector(toggleTheme), keyEquivalent: "l")
+        themeItem.keyEquivalentModifierMask = [.command, .shift]
+        themeMenuItem = themeItem
         app.addItem(NSMenuItem.separator())
         app.addItem(withTitle: "Hide miniGem", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit miniGem", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -165,6 +186,67 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     @objc private func settings() {
         showMainWindow()
         Task { await self.performAction("settings") }
+    }
+
+    @objc private func toggleTheme() {
+        hasExplicitThemeOverride = true
+        let nextDark = !isDarkMode
+        UserDefaults.standard.set(nextDark ? "dark" : "light", forKey: "miniGemTheme")
+        applyAppAppearance(isDark: nextDark, pushToWeb: true)
+    }
+
+    private func installTitlebarThemeButton() {
+        let button = NSButton(frame: NSRect(x: 78, y: 0, width: 26, height: 22))
+        button.bezelStyle = .accessoryBarAction
+        button.isBordered = false
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 6
+        button.imagePosition = .imageOnly
+        button.target = self
+        button.action = #selector(toggleTheme)
+        button.autoresizingMask = [.maxXMargin, .minYMargin]
+        themeButton = button
+
+        if let zoom = window.standardWindowButton(.zoomButton), let titlebar = zoom.superview {
+            let x = zoom.frame.maxX + 12
+            let y = zoom.frame.midY - 11
+            button.frame = NSRect(x: x, y: y, width: 26, height: 22)
+            titlebar.addSubview(button)
+        } else {
+            button.frame = NSRect(x: 78, y: backdrop.bounds.height - 30, width: 26, height: 22)
+            backdrop.addSubview(button)
+        }
+        updateThemeButtonIcon()
+    }
+
+    private func updateThemeButtonIcon() {
+        let symbolName = isDarkMode ? "sun.max" : "moon"
+        let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
+        themeButton?.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Toggle Dark/Light Mode")?
+            .withSymbolConfiguration(config)
+        themeButton?.contentTintColor = isDarkMode ? NSColor.white.withAlphaComponent(0.75) : NSColor.black.withAlphaComponent(0.70)
+        themeButton?.toolTip = isDarkMode ? "Switch to Light Mode (⇧⌘L)" : "Switch to Dark Mode (⇧⌘L)"
+        themeMenuItem?.title = isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"
+    }
+
+    private func applyAppAppearance(isDark: Bool, pushToWeb: Bool) {
+        isDarkMode = isDark
+        let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        NSApp.appearance = appearance
+        window.appearance = appearance
+        overlay.applyAppearance(isDark: isDark)
+        updateThemeButtonIcon()
+        if pushToWeb {
+            backdrop.updateLayout(sidebarWidth: lastSidebarWidth, surfaceColor: nil, isDark: isDark)
+            Task {
+                _ = try? await web.callAsyncJavaScript(
+                    "return await globalThis.miniGem('set-theme', value)",
+                    arguments: ["value": isDark ? "dark" : "light"],
+                    in: nil,
+                    contentWorld: world
+                )
+            }
+        }
     }
 
     @objc private func toggleQuickOverlay() {
@@ -289,19 +371,27 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
         guard message.name == "miniGemLayout", let dict = message.body as? [String: Any] else { return }
         let width = (dict["sidebarWidth"] as? NSNumber)?.doubleValue ?? 0
-        let isDark = dict["isDark"] as? Bool ?? false
+        let reportedDark = dict["isDark"] as? Bool ?? false
+        lastSidebarWidth = CGFloat(width)
+
+        let effectiveDark = hasExplicitThemeOverride ? isDarkMode : reportedDark
         let surfaceColor: NSColor?
         if let r = (dict["surfaceR"] as? NSNumber)?.doubleValue,
            let g = (dict["surfaceG"] as? NSNumber)?.doubleValue,
            let b = (dict["surfaceB"] as? NSNumber)?.doubleValue {
-            surfaceColor = NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1)
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b
+            // Use Gemini's reported surface color when it matches our active light/dark mode
+            if (lum < 0.5) == effectiveDark {
+                surfaceColor = NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1)
+            } else {
+                surfaceColor = nil
+            }
         } else {
             surfaceColor = nil
         }
-        backdrop.updateLayout(sidebarWidth: CGFloat(width), surfaceColor: surfaceColor, isDark: isDark)
-        let desired: NSAppearance.Name = isDark ? .darkAqua : .aqua
-        if window.appearance?.name != desired {
-            window.appearance = NSAppearance(named: desired)
+        backdrop.updateLayout(sidebarWidth: lastSidebarWidth, surfaceColor: surfaceColor, isDark: effectiveDark)
+        if !hasExplicitThemeOverride && isDarkMode != effectiveDark {
+            applyAppAppearance(isDark: effectiveDark, pushToWeb: false)
         }
     }
 
@@ -326,6 +416,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let host = webView.url?.host
+        if host == home.host && hasExplicitThemeOverride {
+            Task {
+                _ = try? await web.callAsyncJavaScript(
+                    "return await globalThis.miniGem('set-theme', value)",
+                    arguments: ["value": isDarkMode ? "dark" : "light"],
+                    in: nil,
+                    contentWorld: world
+                )
+            }
+        }
         // If user just finished Google Sign-In and returned to gemini.google.com, refresh the overlay session too!
         if host == home.host && lastLoadedHost != nil && lastLoadedHost != home.host {
             overlay.engine.reloadSession()

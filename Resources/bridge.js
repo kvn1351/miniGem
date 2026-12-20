@@ -254,9 +254,46 @@
     window.webkit?.messageHandlers?.miniGemWindowDrag?.postMessage({});
   }, true);
 
+  const applyThemeClasses = (mode) => {
+    if (mode !== 'dark' && mode !== 'light') return;
+    const dark = mode === 'dark';
+    try {
+      localStorage.setItem('Bard-Color-Theme', dark ? 'Bard-Dark-Theme' : 'Bard-Light-Theme');
+      localStorage.setItem('minigem:theme', mode);
+    } catch (_) {}
+    document.documentElement.style.colorScheme = mode;
+    document.documentElement.classList.toggle('dark-theme', dark);
+    document.documentElement.classList.toggle('light-theme', !dark);
+    if (document.body) {
+      document.body.classList.toggle('dark-theme', dark);
+      document.body.classList.toggle('light-theme', !dark);
+      document.body.setAttribute('data-theme', mode);
+    }
+    // Reset cached sidebar surface colors so light/dark swap re-evaluates cleanly
+    document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
+    lastSurface = null;
+    lastReportedKey = '';
+    requestAnimationFrame(() => {
+      applyGlassSidebar();
+      setTimeout(applyGlassSidebar, 150);
+    });
+  };
+
+  // Re-apply saved miniGem theme preference immediately if user toggled dark/light mode
+  try {
+    const savedTheme = localStorage.getItem('minigem:theme');
+    if (savedTheme === 'dark' || savedTheme === 'light') {
+      applyThemeClasses(savedTheme);
+    }
+  } catch (_) {}
+
   let openSettings;
   const chrome = { runtime: { onMessage: { addListener(fn) { openSettings = fn; } } } };
   globalThis.miniGem = async (action, value) => {
+    if (action === 'set-theme') {
+      applyThemeClasses(value);
+      return '';
+    }
     if (!isChat()) return 'Open a Gemini chat first.';
     if (action === 'upload-access') return signIn() ? 'sign-in-required' : '';
     if (action === 'sign-in') {
