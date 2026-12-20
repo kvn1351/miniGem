@@ -304,6 +304,7 @@ final class QuickOverlayController: ObservableObject {
         )
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = false
+        panel.acceptsMouseMovedEvents = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isOpaque = false
@@ -556,6 +557,11 @@ final class QuickOverlayController: ObservableObject {
         onOpenInMainWindow?(url)
     }
 
+    func openExternalLink(_ url: URL) {
+        hide(restorePreviousApp: false)
+        NSWorkspace.shared.open(url)
+    }
+
     func requestSignIn() {
         speech.stop()
         engine.stopListening()
@@ -650,6 +656,7 @@ private struct QuickOverlayHostView: View {
             onOpenInMain: { controller.openCurrentThreadInMain() },
             onToggleTheme: { controller.onToggleTheme?() },
             onPickImage: { controller.pickImageFromDisk() },
+            onOpenLink: { url in controller.openExternalLink(url) },
             onSignIn: { controller.requestSignIn() },
             onClose: { controller.hide() },
             onHeightChange: { controller.updateHeight($0) }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MarkdownThreadView: View {
     let markdown: String
+    var onOpenLink: ((URL) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -12,17 +13,14 @@ struct MarkdownThreadView: View {
                 case .code(let lang, let content):
                     CodeBlockCard(language: lang, code: content)
                 case .heading(let level, let text):
-                    inlineText(text)
-                        .font(.system(size: headingSize(level), weight: .semibold))
+                    inlineView(text, fontSize: headingSize(level), weight: .semibold)
                         .padding(.top, level <= 2 ? 4 : 2)
                 case .quote(let text):
                     HStack(alignment: .top, spacing: 8) {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(Color(red: 0.34, green: 0.56, blue: 1.0).opacity(0.65))
                             .frame(width: 3)
-                        inlineText(text)
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(.secondary)
+                        inlineView(text, fontSize: 13.5, weight: .regular, isSecondary: true)
                     }
                     .padding(.vertical, 2)
                 case .list(let items):
@@ -33,30 +31,35 @@ struct MarkdownThreadView: View {
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .frame(minWidth: item.ordered ? 18 : 10, alignment: .trailing)
-                                inlineText(item.text)
-                                    .font(.system(size: 13.5))
+                                inlineView(item.text, fontSize: 13.5, weight: .regular)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .padding(.leading, CGFloat(item.indent) * 12)
                         }
                     }
                 case .table(let headers, let rows):
-                    MarkdownTableView(headers: headers, rows: rows)
+                    MarkdownTableView(headers: headers, rows: rows, onOpenLink: handleOpenLink)
                 case .divider:
                     Divider().opacity(0.35).padding(.vertical, 2)
                 case .paragraph(let text):
-                    inlineText(text)
-                        .font(.system(size: 13.5))
-                        .lineSpacing(3)
+                    inlineView(text, fontSize: 13.5, weight: .regular, lineSpacing: 3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            NSWorkspace.shared.open(url)
+            handleOpenLink(url)
             return .handled
         })
+    }
+
+    private func handleOpenLink(_ url: URL) {
+        if let onOpenLink {
+            onOpenLink(url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     private func headingSize(_ level: Int) -> CGFloat {
@@ -68,15 +71,29 @@ struct MarkdownThreadView: View {
         }
     }
 
-    private func inlineText(_ text: String) -> Text {
-        Self.renderInlineMarkdown(text)
+    @ViewBuilder
+    private func inlineView(
+        _ text: String,
+        fontSize: CGFloat,
+        weight: Font.Weight,
+        isSecondary: Bool = false,
+        lineSpacing: CGFloat = 2
+    ) -> some View {
+        Self.inlineMarkdownView(
+            text,
+            fontSize: fontSize,
+            weight: weight,
+            isSecondary: isSecondary,
+            lineSpacing: lineSpacing,
+            onOpenLink: handleOpenLink
+        )
     }
 
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
     private static let codeWrappedMdLinkRegex = try? NSRegularExpression(pattern: #"`\[([^\]]+)\]\((https?://[^\s)]+)\)`"#)
     private static let codeWrappedURLRegex = try? NSRegularExpression(pattern: #"`(https?://[^\s`]+)`"#)
 
-    static func renderInlineMarkdown(_ raw: String) -> Text {
+    static func parseInlineAttributed(_ raw: String) -> (AttributedString, Bool) {
         var text = raw
         if let regex = codeWrappedMdLinkRegex {
             let range = NSRange(text.startIndex..., in: text)
@@ -111,13 +128,50 @@ struct MarkdownThreadView: View {
             }
         }
 
-        // Give clickable links a clear, native macOS link appearance
+        var hasLink = false
         for run in attr.runs where run.link != nil {
+            hasLink = true
             attr[run.range].foregroundColor = Color(red: 0.20, green: 0.50, blue: 1.0)
             attr[run.range].underlineStyle = .single
         }
 
-        return Text(attr)
+        return (attr, hasLink)
+    }
+
+    @ViewBuilder
+    static func inlineMarkdownView(
+        _ raw: String,
+        fontSize: CGFloat,
+        weight: Font.Weight,
+        isSecondary: Bool = false,
+        lineSpacing: CGFloat = 2,
+        onOpenLink: @escaping (URL) -> Void
+    ) -> some View {
+        let (attr, hasLink) = parseInlineAttributed(raw)
+        if hasLink {
+            LinkableMarkdownTextView(
+                attributed: attr,
+                fontSize: fontSize,
+                nsWeight: nsFontWeight(from: weight),
+                isSecondary: isSecondary,
+                lineSpacing: lineSpacing,
+                onOpenLink: onOpenLink
+            )
+        } else {
+            Text(attr)
+                .font(.system(size: fontSize, weight: weight))
+                .foregroundStyle(isSecondary ? .secondary : .primary)
+                .lineSpacing(lineSpacing)
+        }
+    }
+
+    private static func nsFontWeight(from weight: Font.Weight) -> NSFont.Weight {
+        switch weight {
+        case .semibold: return .semibold
+        case .bold: return .bold
+        case .medium: return .medium
+        default: return .regular
+        }
     }
 
     // MARK: - Lightweight Block Parser
@@ -373,23 +427,35 @@ private struct CodeBlockCard: View {
 private struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
+    let onOpenLink: (URL) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 GridRow {
                     ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                        MarkdownThreadView.renderInlineMarkdown(header)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                        MarkdownThreadView.inlineMarkdownView(
+                            header,
+                            fontSize: 12,
+                            weight: .semibold,
+                            isSecondary: true,
+                            lineSpacing: 1,
+                            onOpenLink: onOpenLink
+                        )
                     }
                 }
                 Divider().opacity(0.3)
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(0..<headers.count, id: \.self) { col in
-                            MarkdownThreadView.renderInlineMarkdown(col < row.count ? row[col] : "")
-                                .font(.system(size: 12.5))
+                            MarkdownThreadView.inlineMarkdownView(
+                                col < row.count ? row[col] : "",
+                                fontSize: 12.5,
+                                weight: .regular,
+                                isSecondary: false,
+                                lineSpacing: 1,
+                                onOpenLink: onOpenLink
+                            )
                         }
                     }
                 }
@@ -398,5 +464,199 @@ private struct MarkdownTableView: View {
         }
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.primary.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.09), lineWidth: 0.75))
+    }
+}
+
+// MARK: - Native AppKit Link-Hover TextView (shows pointingHand cursor even in non-activating floating panels)
+
+private final class HoverLinkTextView: NSTextView {
+    private var hoverTrackingArea: NSTrackingArea?
+    private var isOverLink = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateCursor(for: event)
+        super.mouseMoved(with: event)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateCursor(for: event)
+        super.mouseEntered(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if isOverLink {
+            isOverLink = false
+            NSCursor.arrow.set()
+        }
+        super.mouseExited(with: event)
+    }
+
+    private func updateCursor(for event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let overLink = linkAt(point: point) != nil
+        if overLink {
+            isOverLink = true
+            NSCursor.pointingHand.set()
+        } else if isOverLink {
+            isOverLink = false
+            NSCursor.iBeam.set()
+        }
+    }
+
+    private func linkAt(point: NSPoint) -> URL? {
+        guard let layoutManager = layoutManager,
+              let textContainer = textContainer,
+              let storage = textStorage,
+              storage.length > 0 else { return nil }
+        let containerPoint = NSPoint(
+            x: point.x - textContainerOrigin.x,
+            y: point.y - textContainerOrigin.y
+        )
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint,
+            in: textContainer,
+            fractionOfDistanceThroughGlyph: &fraction
+        )
+        let glyphRect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: textContainer)
+        guard glyphRect.contains(containerPoint) else { return nil }
+        let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < storage.length else { return nil }
+        let value = storage.attribute(.link, at: charIndex, effectiveRange: nil)
+        if let url = value as? URL { return url }
+        if let str = value as? String { return URL(string: str) }
+        return nil
+    }
+}
+
+private struct LinkableMarkdownTextView: NSViewRepresentable {
+    let attributed: AttributedString
+    let fontSize: CGFloat
+    let nsWeight: NSFont.Weight
+    let isSecondary: Bool
+    let lineSpacing: CGFloat
+    let onOpenLink: (URL) -> Void
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var onOpenLink: (URL) -> Void
+
+        init(onOpenLink: @escaping (URL) -> Void) {
+            self.onOpenLink = onOpenLink
+        }
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            let url: URL?
+            if let u = link as? URL {
+                url = u
+            } else if let s = link as? String {
+                url = URL(string: s)
+            } else {
+                url = nil
+            }
+            guard let url else { return false }
+            onOpenLink(url)
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onOpenLink: onOpenLink)
+    }
+
+    func makeNSView(context: Context) -> HoverLinkTextView {
+        let tv = HoverLinkTextView(frame: .zero)
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.isHorizontallyResizable = false
+        tv.isVerticallyResizable = false
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainer?.widthTracksTextView = false
+        tv.delegate = context.coordinator
+        tv.linkTextAttributes = [
+            .foregroundColor: NSColor(red: 0.20, green: 0.50, blue: 1.0, alpha: 1.0),
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        tv.textStorage?.setAttributedString(buildNSAttributedString())
+        return tv
+    }
+
+    func updateNSView(_ tv: HoverLinkTextView, context: Context) {
+        context.coordinator.onOpenLink = onOpenLink
+        let next = buildNSAttributedString()
+        if tv.attributedString() != next {
+            tv.textStorage?.setAttributedString(next)
+            tv.invalidateIntrinsicContentSize()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: HoverLinkTextView, context: Context) -> CGSize? {
+        guard let tc = tv.textContainer, let lm = tv.layoutManager else { return nil }
+        let targetWidth = proposal.width ?? CGFloat.greatestFiniteMagnitude
+        tc.containerSize = NSSize(width: max(1, targetWidth), height: CGFloat.greatestFiniteMagnitude)
+        lm.ensureLayout(for: tc)
+        let used = lm.usedRect(for: tc)
+        let w = proposal.width != nil ? min(targetWidth, ceil(used.width)) : ceil(used.width)
+        return CGSize(width: max(1, w), height: max(ceil(used.height), ceil(fontSize + 3)))
+    }
+
+    private func buildNSAttributedString() -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let baseFont = NSFont.systemFont(ofSize: fontSize, weight: nsWeight)
+        let baseColor = isSecondary ? NSColor.secondaryLabelColor : NSColor.labelColor
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
+
+        for run in attributed.runs {
+            let chunk = String(attributed[run.range].characters)
+            var font = baseFont
+            var attrs: [NSAttributedString.Key: Any] = [
+                .foregroundColor: baseColor,
+                .paragraphStyle: paragraph,
+            ]
+            if let intent = run.inlinePresentationIntent {
+                if intent.contains(.code) {
+                    font = NSFont.monospacedSystemFont(ofSize: max(10, fontSize - 0.5), weight: nsWeight)
+                    attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07)
+                } else {
+                    if intent.contains(.stronglyEmphasized) {
+                        font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+                    }
+                    if intent.contains(.emphasized) {
+                        font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                    }
+                }
+                if intent.contains(.strikethrough) {
+                    attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                }
+            }
+            attrs[.font] = font
+
+            if let url = run.link {
+                attrs[.link] = url
+                attrs[.foregroundColor] = NSColor(red: 0.20, green: 0.50, blue: 1.0, alpha: 1.0)
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.cursor] = NSCursor.pointingHand
+            }
+            result.append(NSAttributedString(string: chunk, attributes: attrs))
+        }
+        return result
     }
 }

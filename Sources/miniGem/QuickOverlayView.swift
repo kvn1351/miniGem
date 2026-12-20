@@ -31,6 +31,7 @@ struct QuickOverlayView: View {
     let onOpenInMain: () -> Void
     let onToggleTheme: () -> Void
     let onPickImage: () -> Void
+    let onOpenLink: (URL) -> Void
     let onSignIn: () -> Void
     let onClose: () -> Void
     let onHeightChange: (CGFloat) -> Void
@@ -294,7 +295,7 @@ struct QuickOverlayView: View {
                 if msg.isThinking && msg.text.isEmpty {
                     ThinkingShimmerRow()
                 } else {
-                    MarkdownThreadView(markdown: msg.text)
+                    MarkdownThreadView(markdown: msg.text, onOpenLink: onOpenLink)
 
                     if !msg.isStreaming && !msg.text.isEmpty {
                         let isSpeakingThis = engine.speakingMessageID == msg.id
