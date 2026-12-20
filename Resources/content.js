@@ -14,12 +14,16 @@
     localStorage.setItem(`${storagePrefix}${key}`, JSON.stringify(value));
   }
 
-
+  const themeMenuItem = '[data-test-id="desktop-theme-menu-button"]';
   // Shared spacing applies to both Gemini's native and themed code blocks.
   const pageStyle = document.createElement('style');
   pageStyle.textContent = `
     .cdk-overlay-pane gem-menu[role="menu"] gem-menu-item:focus-visible {
       outline: none !important;
+    }
+    ${themeMenuItem},
+    .nested-menu-item-wrapper:has(> ${themeMenuItem}) {
+      display: none !important;
     }
     message-content .markdown-main-panel ul {
       list-style: none !important;
@@ -1136,6 +1140,22 @@
     hideSettingsUpgradeUpsell(menu);
     if (menu.querySelector('[data-gemini-refined-settings-item]')) return;
     const isMatMenu = menu.matches('.mat-mdc-menu-panel');
+    if (isMatMenu && menu.querySelector(themeMenuItem)) {
+      // Material's arrow navigation still steps through CSS-hidden items.
+      menu.addEventListener('keydown', event => {
+        if (!event.isTrusted || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+        const focused = event.target.closest('[role="menuitem"]');
+        if (!focused || focused.closest('[role="menu"]') !== menu) return;
+        const rows = [...menu.querySelectorAll('[role="menuitem"]')];
+        if (!rows[rows.indexOf(focused) + (event.key === 'ArrowDown' ? 1 : -1)]?.matches(themeMenuItem)) return;
+        queueMicrotask(() => {
+          if (document.activeElement !== focused) return;
+          focused.dispatchEvent(new KeyboardEvent('keydown', {
+            key: event.key, code: event.code, keyCode: event.keyCode, bubbles: true, cancelable: true,
+          }));
+        });
+      });
+    }
     const container = (isMatMenu && menu.querySelector('.mat-mdc-menu-content')) || menu;
     const item = document.createElement('button');
     item.type = 'button';
@@ -1195,8 +1215,7 @@
     });
     const menuItems = [...container.querySelectorAll('gem-menu-item, [role="menuitem"]')];
     const afterAnchor = menuItems.find(el => /\bkeyboard shortcuts\b/i.test(el.textContent || ''))
-      || menuItems.find(el => /\bdeveloper mode\b/i.test(el.textContent || ''))
-      || menuItems.find(el => /\btheme\b/i.test(el.textContent || ''));
+      || menuItems.find(el => /\bdeveloper mode\b/i.test(el.textContent || ''));
     const afterTarget = afterAnchor?.closest('.nested-menu-item-wrapper') || afterAnchor;
     if (afterTarget && container.contains(afterTarget)) {
       afterTarget.insertAdjacentElement('afterend', item);

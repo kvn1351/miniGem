@@ -19,7 +19,11 @@ final class MainAppWindow: NSWindow {
 }
 
 @MainActor
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private static let compactWidth: CGFloat = 720
+    // Gemini enables its mobile layout below 960 CSS pixels.
+    private static let desktopViewportWidth: CGFloat = 962
+
     private let window: MainAppWindow
     private let backdrop = MainWindowBackdropView(frame: .zero)
     private let web: WKWebView
@@ -86,8 +90,11 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     private func installWebScripts() {
         let controller = web.configuration.userContentController
         if let bridge = GeminiPolicy.loadBundledScript("bridge"),
-           let content = GeminiPolicy.loadBundledScript("content") {
-            let source = bridge.replacingOccurrences(of: "// GEMINI_REFINED", with: content)
+           let content = GeminiPolicy.loadBundledScript("content"),
+           let compact = GeminiPolicy.loadBundledScript("compact") {
+            let source = "const compactWidth = \(Int(Self.compactWidth));\n"
+                + bridge.replacingOccurrences(of: "// GEMINI_REFINED", with: content)
+                    .replacingOccurrences(of: "// MINIGEM_COMPACT", with: compact)
             controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
         }
         if let subframe = GeminiPolicy.loadBundledScript("subframe-lightbox") {
@@ -98,6 +105,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         controller.add(weakHandler, contentWorld: world, name: "miniGemWindowDrag")
         controller.add(weakHandler, contentWorld: world, name: "miniGemProxyImage")
         controller.add(weakHandler, contentWorld: world, name: "miniGemOpenSettings")
+        controller.add(weakHandler, contentWorld: world, name: "miniGemCompactAction")
     }
 
     private func configureMainWindow() {
@@ -122,8 +130,20 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         backdrop.autoresizingMask = [.width, .height]
         backdrop.setEmbeddedWebView(web)
         window.contentView = backdrop
+        window.delegate = self
         installTitlebarThemeButton()
         window.center()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        updateWebViewport()
+    }
+
+    private func updateWebViewport() {
+        let width = window.contentLayoutRect.width
+        let zoom = web.url?.host == home.host && width > Self.compactWidth
+            ? min(1, width / Self.desktopViewportWidth) : 1
+        if web.pageZoom != zoom { web.pageZoom = zoom }
     }
 
     private func wireControllers() {
@@ -538,6 +558,17 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     // MARK: - WKScriptMessageHandler
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "miniGemCompactAction" {
+            guard message.frameInfo.isMainFrame, web.url?.host == home.host,
+                  let action = message.body as? String else { return }
+            switch action {
+            case "enter": themeButton?.isHidden = true
+            case "leave": themeButton?.isHidden = false
+            case "expand": window.zoom(nil)
+            default: break
+            }
+            return
+        }
         if message.name == "miniGemOpenSettings" {
             settings()
             return
@@ -580,10 +611,16 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
     // MARK: - WKNavigationDelegate
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        updateWebViewport()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let host = webView.url?.host
         if host == home.host {
             pushThemeToWeb()
+        } else {
+            themeButton?.isHidden = false
         }
         // Only reload the overlay session after sign-in if the overlay was actually signed out
         if host == home.host && lastLoadedHost != nil && lastLoadedHost != home.host && overlay.engine.signedOut {

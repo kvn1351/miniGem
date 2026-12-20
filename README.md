@@ -9,6 +9,7 @@ A lightweight, native macOS wrapper for Google Gemini with a Liquid Glass floati
 - **Voice Input & Official Listen** — Optional mic input with Siri-style iridescent edge glow and waveform, plus automatic and per-reply playback using Gemini's official Listen voice.
 - **Instant Screenshot Capture** — Select an area (`⇧⌘2`) or capture the active application window (`⇧⌘3`) straight into a new overlay chat, plus clipboard paste (`⌘V`) and drag-and-drop image support.
 - **Refined Main Window** — Native translucent resizable macOS Liquid Glass sidebar, unified Notebooks/All scrolling with overlay scrollbar, clean code themes & typography, and synced System / Light / Dark appearance.
+- **Compact Main Window** — The main window keeps Gemini’s desktop layout until it reaches 720 points wide, then switches to a centered composer and a sidebar drawer.
 - **Native macOS Settings (`⌘,`)** — Configure default model & thinking level (with optional separate overrides for Quick Overlay), appearance/typography/Liquid Glass toggles, and custom keyboard shortcuts.
 
 ## Installation (Apple Silicon / ARM64)

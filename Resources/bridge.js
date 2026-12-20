@@ -6,6 +6,7 @@
   globalThis.__miniGemBridgeInstalled = true;
 
   const isChat = () => /^\/(?:u\/\d+\/)?(?:$|app(?:\/|$))/.test(location.pathname);
+  const compactLayout = matchMedia(`(max-width: ${compactWidth}px)`);
   const editor = () => document.querySelector('rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], [aria-label="Enter a prompt for Gemini"]');
   const previews = () => document.querySelectorAll('uploader-file-preview');
   const signIn = () => [...document.querySelectorAll('a[href], button')]
@@ -34,7 +35,9 @@
       overscroll-behavior-x: none !important;
     }
 
-    /* Transparent shell & sidebar ONLY while glass mode is active (main pane paints its own opaque surface in CSS) */
+    @media (width > ${compactWidth}px) {
+    /* The compact window uses Gemini's own mobile drawer, not the desktop glass sidebar. */
+
     html.minigem-glass-active,
     html.minigem-glass-active body,
     html.minigem-glass-active [data-minigem-shell="1"],
@@ -293,6 +296,7 @@
     html.minigem-sidebar-hidden bard-mode-switcher,
     html.minigem-sidebar-hidden .mobile-controls {
       padding-left: 72px !important;
+    }
     }
   `;
   (document.head || document.documentElement).appendChild(sidebarStyle);
@@ -994,9 +998,9 @@
   const applyGlassSidebar = () => {
     if (isResizingSidebar) return;
     try {
-      const sidebar = (activeSidebar && activeSidebar.isConnected && activeSidebar.getBoundingClientRect().width > 20)
-        ? activeSidebar
-        : findSidebarElement();
+      const sidebar = compactLayout.matches ? null
+        : (activeSidebar && activeSidebar.isConnected && activeSidebar.getBoundingClientRect().width > 20)
+          ? activeSidebar : findSidebarElement();
 
       if (activeSidebar && activeSidebar !== sidebar) {
         activeSidebar.removeAttribute('data-minigem-sidebar');
@@ -1164,6 +1168,7 @@
       let lightbox = topEl;
       let cur = topEl.parentElement;
       while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (cur.matches('chat-app, chat-app-orchestrator, main.chat-app')) break;
         if (activeSidebar && cur.contains(activeSidebar)) break;
         const cr = cur.getBoundingClientRect();
         if (cr.width >= vw * 0.8 && cr.height >= vh * 0.8) {
@@ -1174,6 +1179,7 @@
 
       const lr = lightbox.getBoundingClientRect();
       if (lr.width < vw * 0.8 || lr.height < vh * 0.8 || lr.top > 12) return;
+      if (lightbox.matches('chat-app, chat-app-orchestrator, main.chat-app')) return;
       if (lightbox.hasAttribute('data-minigem-lightbox-shifted')) return;
 
       // Collect elements inside lightbox (both light DOM and open Shadow DOM)
@@ -1649,4 +1655,5 @@
     }
   };
   // GEMINI_REFINED
+  // MINIGEM_COMPACT
 })();
