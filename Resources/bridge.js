@@ -223,6 +223,11 @@
       backdrop-filter: none !important;
     }
 
+    /* Fix stray top-left bullet dot: ensure ul li establishes the positioning context for gemini-refined's ::before bullet */
+    message-content .markdown-main-panel ul li {
+      position: relative !important;
+    }
+
     /* When sidebar is collapsed/hidden, offset top-left controls past macOS traffic lights */
     html.minigem-sidebar-hidden top-bar-actions .left-section,
     html.minigem-sidebar-hidden .top-bar-actions .left-section,
