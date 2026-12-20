@@ -92,8 +92,11 @@
     [data-minigem-static-host="1"] {
       display: flex !important;
       flex-direction: column !important;
+      flex: 1 1 auto !important;
       overflow: hidden !important;
       min-height: 0 !important;
+      height: auto !important;
+      max-height: none !important;
     }
     [data-minigem-static-item="1"] {
       flex: 0 0 auto !important;
@@ -101,6 +104,9 @@
     [data-minigem-unified-scroll="1"] {
       flex: 1 1 auto !important;
       min-height: 0 !important;
+      max-height: none !important;
+      margin-bottom: 0 !important;
+      padding-bottom: 6px !important;
       overflow-y: auto !important;
       overflow-x: hidden !important;
       scrollbar-width: none !important;

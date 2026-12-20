@@ -1020,20 +1020,22 @@ function pick(o) {
           wrapper.setAttribute('data-gr-sidebar-activity', '1');
         }
       }
-      for (const el of root.querySelectorAll('location-footer, bard-location-footer, div, section, p, span')) {
+      for (const el of root.querySelectorAll('location-footer, bard-location-footer, .location-footer, div, section, p, span')) {
         if (el.hasAttribute('data-gr-sidebar-location')) continue;
         const txt = (el.textContent || '');
-        if (!/\b(based on your places|from your ip address|update location)\b/i.test(txt)) continue;
+        const isLocTag = el.matches('location-footer, bard-location-footer, .location-footer');
+        if (!isLocTag && !/\b(based on your places|from your ip address|update location)\b/i.test(txt)) continue;
         if (/\bactivity\b/i.test(txt) || /\bnew chat\b/i.test(txt)) continue;
         const r = el.getBoundingClientRect();
-        if (r.height < 14 || r.height > 96 || r.top < window.innerHeight * 0.5) continue;
+        if (!isLocTag && (r.height < 14 || r.height > 96 || r.top < window.innerHeight * 0.5)) continue;
         // Walk up to the full location row (includes the bullet dot & refresh icon, stops before Activity or profile row)
         let row = el;
         let cur = el.parentElement;
         while (cur && cur !== root && cur !== document.body) {
           const cr = cur.getBoundingClientRect();
           const ctxt = cur.textContent || '';
-          if (cr.height <= 96 && !/\bactivity\b/i.test(ctxt) && !/\bsettings\b/i.test(ctxt) && !cur.querySelector('img')) {
+          const hasProfile = Boolean(cur.querySelector('img')) || /\bsettings\b/i.test(ctxt);
+          if (cr.height <= 96 && !/\bactivity\b/i.test(ctxt) && !hasProfile) {
             row = cur;
             cur = cur.parentElement;
           } else {
@@ -1041,6 +1043,30 @@ function pick(o) {
           }
         }
         row.setAttribute('data-gr-sidebar-location', '1');
+        // Mark the outer footer wrapper (holding profile/Activity/Location) so it shrinks to fit when items hide
+        if (cur && cur !== root && cur !== document.body && cur.getBoundingClientRect().height <= 260) {
+          cur.setAttribute('data-gr-sidebar-footer-box', '1');
+        }
+      }
+    }
+  };
+  const collapseEmptyFooterWrappers = () => {
+    document.querySelectorAll('[data-gr-sidebar-empty="1"]').forEach(el => el.removeAttribute('data-gr-sidebar-empty'));
+    for (const hidden of document.querySelectorAll('[data-gr-sidebar-activity="1"], [data-gr-sidebar-location="1"], location-footer, bard-location-footer')) {
+      if (getComputedStyle(hidden).display !== 'none') continue;
+      let p = hidden.parentElement;
+      while (p && p !== document.body && !p.hasAttribute('data-minigem-sidebar')) {
+        const visibleKids = [...p.children].filter(k => getComputedStyle(k).display !== 'none' && getComputedStyle(k).visibility !== 'hidden');
+        if (visibleKids.length === 0) {
+          p.setAttribute('data-gr-sidebar-empty', '1');
+          p = p.parentElement;
+        } else {
+          // Ensure the footer container holding the remaining profile row shrinks smoothly
+          if (p.getBoundingClientRect().height <= 260) {
+            p.setAttribute('data-gr-sidebar-footer-box', '1');
+          }
+          break;
+        }
       }
     }
   };
@@ -1057,11 +1083,23 @@ function pick(o) {
       location-footer,
       bard-location-footer,
       .location-footer { display: none !important; }
+    ` : '') + ((act || loc) ? `
+      [data-gr-sidebar-empty="1"] { display: none !important; }
+      [data-gr-sidebar-footer-box="1"] {
+        height: auto !important;
+        min-height: 0 !important;
+        padding-top: 4px !important;
+      }
     ` : '');
+    if (act || loc) requestAnimationFrame(collapseEmptyFooterWrappers);
+    else document.querySelectorAll('[data-gr-sidebar-empty="1"]').forEach(el => el.removeAttribute('data-gr-sidebar-empty'));
   };
   applySidebarFooterVisibility();
   const sidebarFooterObserver = new MutationObserver(() => {
-    if (hideActivity() || hideLocation()) tagSidebarFooterItems();
+    if (hideActivity() || hideLocation()) {
+      tagSidebarFooterItems();
+      collapseEmptyFooterWrappers();
+    }
   });
   if (document.body) sidebarFooterObserver.observe(document.body, { childList: true, subtree: true });
   setTimeout(applySidebarFooterVisibility, 500);
