@@ -1,7 +1,14 @@
 APP := miniGem.app
 CONTENTS := $(APP)/Contents
 CONFIG ?= release
-CODESIGN_IDENTITY ?= -
+AUTO_IDENTITY := $(shell security find-identity -p codesigning 2>/dev/null | sed -n 's/.*"\(miniGem Development\)".*/\1/p' | head -n 1)
+ifeq ($(strip $(AUTO_IDENTITY)),)
+AUTO_IDENTITY := $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\([^"]*\)".*/\1/p' | head -n 1)
+endif
+ifeq ($(strip $(AUTO_IDENTITY)),)
+AUTO_IDENTITY := -
+endif
+CODESIGN_IDENTITY ?= $(AUTO_IDENTITY)
 
 run: build
 	-pkill -x miniGem
