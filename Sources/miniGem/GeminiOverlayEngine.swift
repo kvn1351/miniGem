@@ -78,6 +78,16 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         webView.navigationDelegate = self
     }
 
+    var resolvedConversationURL: URL? {
+        if let live = webView.url, live.host == home.host {
+            let trimmed = live.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !trimmed.isEmpty && trimmed != "app" && !trimmed.hasSuffix("/app") {
+                return live
+            }
+        }
+        return conversationURL
+    }
+
     func warmUpIfNeeded() {
         guard !hasLoadedOnce else { return }
         hasLoadedOnce = true

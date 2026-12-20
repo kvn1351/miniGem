@@ -224,6 +224,42 @@
     return out.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
   };
 
+  const extractUserText = (userEl) => {
+    // Prefer explicit visible query text lines (avoids Gemini's hidden "You said" a11y heading)
+    const lineNodes = [...userEl.querySelectorAll('.query-text-line')]
+      .filter(el => !el.closest('.cdk-visually-hidden, .sr-only, [aria-hidden="true"]'));
+    if (lineNodes.length) {
+      const joined = lineNodes.map(n => (n.innerText || n.textContent || '').trim()).filter(Boolean).join('\n').trim();
+      if (joined) return joined;
+    }
+
+    const source = userEl.querySelector('.query-text') || userEl;
+    const clone = source.cloneNode(true);
+    clone.querySelectorAll(
+      '.cdk-visually-hidden, .sr-only, .visually-hidden, [aria-hidden="true"], button, mat-icon, .luminous-toggle-container, uploader-file-preview, user-query-file-preview'
+    ).forEach(el => el.remove());
+    let text = (clone.textContent || '').replace(/\r\n/g, '\n').trim();
+    text = text.replace(/^you said\s*:?\s*/i, '').trim();
+
+    // Guard against Gemini duplicating a hidden "You said <prompt>" header followed by "<prompt>"
+    const paragraphs = text.split(/\n{2,}/).map(p => p.trim()).filter(Boolean);
+    if (paragraphs.length === 2 && paragraphs[0] === paragraphs[1]) {
+      return paragraphs[1];
+    }
+    return text;
+  };
+
+  const resolveConversationUrl = (hasTurns) => {
+    if (!isNewChat()) return location.href;
+    if (hasTurns) {
+      const selectedLink = document.querySelector(
+        'a.selected[href*="/app/"], [aria-current="page"][href*="/app/"], .conversation.selected a[href*="/app/"]'
+      );
+      if (selectedLink?.href) return selectedLink.href;
+    }
+    return location.href;
+  };
+
   const extractTurns = () => {
     const containers = [...document.querySelectorAll('.conversation-container')];
     const turns = [];
@@ -233,8 +269,7 @@
     containers.forEach((container, index) => {
       const userEl = container.querySelector('user-query');
       if (userEl) {
-        const textEl = userEl.querySelector('.query-text') || userEl;
-        const userText = (textEl.innerText || textEl.textContent || '').trim();
+        const userText = extractUserText(userEl);
         const hasAttachment = Boolean(userEl.querySelector('img, user-query-file-preview, uploader-file-preview'));
         if (userText || hasAttachment) {
           turns.push({
@@ -285,9 +320,10 @@
       const { turns, generating } = extractTurns();
       const previewNodes = previews();
       const attachmentLoading = previewNodes.some(p => p.querySelector('.gem-attachment-content')?.classList.contains('loading'));
+      const resolvedUrl = resolveConversationUrl(turns.length > 0);
       const state = {
-        url: location.href,
-        isNewChat: isNewChat(),
+        url: resolvedUrl,
+        isNewChat: /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(new URL(resolvedUrl).pathname),
         signedOut: Boolean(signInControl()),
         ready: Boolean(editor()),
         isGenerating: generating,

@@ -58,8 +58,6 @@ struct QuickOverlayView: View {
 
     var body: some View {
         ZStack {
-            LiquidGlassBackdrop(cornerRadius: 26, tint: nil, clearStyle: false)
-
             VStack(spacing: 0) {
                 if hasThread {
                     headerBar
@@ -84,38 +82,21 @@ struct QuickOverlayView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
 
-            // Specular Liquid Glass hairline rim
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.30 : 0.65),
-                            Color.white.opacity(colorScheme == .dark ? 0.08 : 0.22),
-                            Color.white.opacity(colorScheme == .dark ? 0.16 : 0.40),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.9
-                )
-                .allowsHitTesting(false)
-
-            // Siri / Apple Intelligence animated border glow
+            // Siri / Apple Intelligence animated inward border glow (clipped cleanly inside glass radius)
             SiriGlowOverlay(
                 mode: glowMode,
                 audioLevel: speech.audioLevel,
                 cornerRadius: 26
             )
         }
-        .padding(10) // Breathing room for the outer Siri glow halo so it never clips
         .onAppear {
-            onHeightChange(targetHeight + 20)
+            onHeightChange(targetHeight)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 isInputFocused = true
             }
         }
         .onChange(of: targetHeight) { _, newValue in
-            onHeightChange(newValue + 20)
+            onHeightChange(newValue)
         }
         .onChange(of: focusTrigger) { _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {

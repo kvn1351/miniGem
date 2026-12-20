@@ -73,14 +73,14 @@ final class QuickOverlayController: ObservableObject {
     var onRequestSignIn: (() -> Void)?
 
     private let panel: FloatingAssistantPanel
-    private let panelWidth: CGFloat = 600
-    private var currentHeight: CGFloat = 94
+    private let panelWidth: CGFloat = 580
+    private var currentHeight: CGFloat = 74
     private var hasPositionedOnce = false
     private var previousApp: NSRunningApplication?
 
     init() {
         panel = FloatingAssistantPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 94),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 74),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -90,7 +90,6 @@ final class QuickOverlayController: ObservableObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -123,8 +122,30 @@ final class QuickOverlayController: ObservableObject {
         let host = NSHostingView(rootView: rootView)
         host.translatesAutoresizingMaskIntoConstraints = true
         host.autoresizingMask = [.width, .height]
-        host.frame = panel.contentView?.bounds ?? NSRect(x: 0, y: 0, width: panelWidth, height: currentHeight)
-        panel.contentView = host
+        let initialBounds = NSRect(x: 0, y: 0, width: panelWidth, height: currentHeight)
+        host.frame = initialBounds
+
+        // Use NSGlassEffectView directly as the NSPanel's root contentView on macOS 26+
+        // so Liquid Glass provides native refraction, rim, and shadow with zero outer window-border artifact.
+        if #available(macOS 26.0, *) {
+            panel.hasShadow = false
+            let glass = NSGlassEffectView(frame: initialBounds)
+            glass.style = .regular
+            glass.cornerRadius = 26
+            glass.contentView = host
+            panel.contentView = glass
+        } else {
+            panel.hasShadow = true
+            let vfx = NSVisualEffectView(frame: initialBounds)
+            vfx.material = .hudWindow
+            vfx.blendingMode = .behindWindow
+            vfx.state = .active
+            vfx.wantsLayer = true
+            vfx.layer?.cornerRadius = 26
+            vfx.layer?.masksToBounds = true
+            vfx.addSubview(host)
+            panel.contentView = vfx
+        }
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -184,21 +205,21 @@ final class QuickOverlayController: ObservableObject {
 
     func openCurrentThreadInMain() {
         speech.stop()
-        let url = engine.conversationURL
-        hide()
+        let url = engine.resolvedConversationURL
+        hide(restorePreviousApp: false)
         onOpenInMainWindow?(url)
     }
 
     func requestSignIn() {
         speech.stop()
-        hide()
+        hide(restorePreviousApp: false)
         onRequestSignIn?()
     }
 
-    func hide() {
+    func hide(restorePreviousApp: Bool = true) {
         speech.stop()
         panel.orderOut(nil)
-        if let app = previousApp, app != NSRunningApplication.current, !app.isTerminated {
+        if restorePreviousApp, let app = previousApp, app != NSRunningApplication.current, !app.isTerminated {
             app.activate()
         }
         previousApp = nil
@@ -211,7 +232,7 @@ final class QuickOverlayController: ObservableObject {
     }
 
     fileprivate func updateHeight(_ newHeight: CGFloat) {
-        let clamped = min(max(newHeight, 94), 560)
+        let clamped = min(max(newHeight, 74), 540)
         guard abs(clamped - currentHeight) > 1 else { return }
         let oldFrame = panel.frame
         let topY = oldFrame.maxY

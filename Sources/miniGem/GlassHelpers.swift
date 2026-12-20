@@ -149,40 +149,28 @@ struct SiriGlowOverlay: View {
             let t = timeline.date.timeIntervalSinceReferenceDate
             let angle = reduceMotion ? 0 : (t * (mode == .listening ? 125 : 58)).truncatingRemainder(dividingBy: 360)
             let clamped = min(max(audioLevel, 0), 1)
-            let pulse = mode == .listening ? (0.45 + clamped * 0.55) : (mode == .thinking ? 0.38 : 0.0)
             let colors = mode == .listening ? Self.siriColors : Self.geminiColors
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
             ZStack {
-                // Soft outer ambient halo
+                // Inward-blooming Apple Intelligence edge aura clipped cleanly to the glass corner radius
                 shape
-                    .stroke(
-                        AngularGradient(colors: colors, center: .center, angle: .degrees(angle)),
-                        lineWidth: mode == .listening ? (4.0 + clamped * 6.0) : 3.0
+                    .strokeBorder(
+                        AngularGradient(colors: colors, center: .center, angle: .degrees(-angle * 0.65)),
+                        lineWidth: mode == .listening ? (12 + clamped * 16) : 9
                     )
-                    .blur(radius: mode == .listening ? (8 + clamped * 8) : 7)
-                    .opacity(mode == .idle ? 0 : pulse * 0.85)
+                    .blur(radius: mode == .listening ? (12 + clamped * 8) : 10)
+                    .opacity(mode == .idle ? 0 : (mode == .listening ? (0.34 + clamped * 0.34) : 0.22))
 
-                // Crisp luminous Liquid Glass rim
+                // Crisp luminous Liquid Glass bezel rim
                 shape
                     .strokeBorder(
                         AngularGradient(colors: colors, center: .center, angle: .degrees(angle)),
-                        lineWidth: mode == .listening ? (1.8 + clamped * 1.4) : 1.4
+                        lineWidth: mode == .listening ? (2.2 + clamped * 1.4) : 1.5
                     )
-                    .opacity(mode == .idle ? 0 : (mode == .listening ? 0.95 : 0.65))
-
-                // Subtle inner edge wash when voice is active
-                if mode == .listening {
-                    shape
-                        .strokeBorder(
-                            AngularGradient(colors: colors, center: .center, angle: .degrees(-angle * 0.65)),
-                            lineWidth: 10 + clamped * 12
-                        )
-                        .blur(radius: 14)
-                        .clipShape(shape)
-                        .opacity(0.20 + clamped * 0.24)
-                }
+                    .opacity(mode == .idle ? 0 : (mode == .listening ? 0.96 : 0.68))
             }
+            .clipShape(shape)
             .animation(.easeOut(duration: 0.18), value: mode)
         }
         .allowsHitTesting(false)

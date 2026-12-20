@@ -127,19 +127,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     private func showMainWindow() {
+        window.deminiaturize(nil)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
         window.makeFirstResponder(web)
     }
 
     private func openConversationInMainWindow(_ url: URL?) {
-        showMainWindow()
         let target = url ?? home
-        if web.url != target {
-            web.load(URLRequest(url: target))
-        } else {
-            web.reload()
-        }
+        showMainWindow()
+        web.load(URLRequest(url: target))
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
