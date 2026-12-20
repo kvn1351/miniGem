@@ -53,6 +53,10 @@ struct MarkdownThreadView: View {
             }
         }
         .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            NSWorkspace.shared.open(url)
+            return .handled
+        })
     }
 
     private func headingSize(_ level: Int) -> CGFloat {
@@ -65,13 +69,55 @@ struct MarkdownThreadView: View {
     }
 
     private func inlineText(_ text: String) -> Text {
+        Self.renderInlineMarkdown(text)
+    }
+
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private static let codeWrappedMdLinkRegex = try? NSRegularExpression(pattern: #"`\[([^\]]+)\]\((https?://[^\s)]+)\)`"#)
+    private static let codeWrappedURLRegex = try? NSRegularExpression(pattern: #"`(https?://[^\s`]+)`"#)
+
+    static func renderInlineMarkdown(_ raw: String) -> Text {
+        var text = raw
+        if let regex = codeWrappedMdLinkRegex {
+            let range = NSRange(text.startIndex..., in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "[$1]($2)")
+        }
+        if let regex = codeWrappedURLRegex {
+            let range = NSRange(text.startIndex..., in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "[$1]($1)")
+        }
+
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
-        if let attr = try? AttributedString(markdown: text, options: options) {
-            return Text(attr)
+        var attr = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+
+        // Linkify any remaining bare http(s) URLs that weren't already wrapped in markdown link syntax
+        if let detector = linkDetector {
+            let plain = String(attr.characters)
+            let matches = detector.matches(in: plain, range: NSRange(plain.startIndex..., in: plain))
+            for match in matches {
+                guard let url = match.url,
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "http" || scheme == "https",
+                      let swiftRange = Range(match.range, in: plain),
+                      let lower = AttributedString.Index(swiftRange.lowerBound, within: attr),
+                      let upper = AttributedString.Index(swiftRange.upperBound, within: attr) else {
+                    continue
+                }
+                if attr[lower..<upper].link == nil {
+                    attr[lower..<upper].link = url
+                }
+            }
         }
-        return Text(text)
+
+        // Give clickable links a clear, native macOS link appearance
+        for run in attr.runs where run.link != nil {
+            attr[run.range].foregroundColor = Color(red: 0.20, green: 0.50, blue: 1.0)
+            attr[run.range].underlineStyle = .single
+        }
+
+        return Text(attr)
     }
 
     // MARK: - Lightweight Block Parser
@@ -234,8 +280,27 @@ struct MarkdownThreadView: View {
     private static func splitTableRow(_ line: String) -> [String] {
         var s = line.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("|") { s.removeFirst() }
-        if s.hasSuffix("|") { s.removeLast() }
-        return s.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+        if s.hasSuffix("|") && !s.hasSuffix("\\|") { s.removeLast() }
+        var cells: [String] = []
+        var current = ""
+        var escaped = false
+        for ch in s {
+            if escaped {
+                if ch != "|" { current.append("\\") }
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if escaped { current.append("\\") }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
     }
 }
 
@@ -314,7 +379,7 @@ private struct MarkdownTableView: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 GridRow {
                     ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                        Text(header)
+                        MarkdownThreadView.renderInlineMarkdown(header)
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
@@ -323,7 +388,7 @@ private struct MarkdownTableView: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(0..<headers.count, id: \.self) { col in
-                            Text(col < row.count ? row[col] : "")
+                            MarkdownThreadView.renderInlineMarkdown(col < row.count ? row[col] : "")
                                 .font(.system(size: 12.5))
                         }
                     }

@@ -421,6 +421,19 @@
     }
     if (tag === 'br') return '\n';
     if (tag === 'code') {
+      const innerLink = node.querySelector('a[href]');
+      if (innerLink) {
+        const href = innerLink.getAttribute('href') || '';
+        const linkText = (innerLink.textContent || '').trim();
+        if (href && /^https?:\/\//i.test(href) && linkText) {
+          return `[${linkText}](${href})`;
+        }
+      }
+      const raw = (node.textContent || '').trim();
+      // Gemini occasionally wraps markdown links or bare URLs in inline <code> tags
+      const mdLinkMatch = raw.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (mdLinkMatch) return `[${mdLinkMatch[1]}](${mdLinkMatch[2]})`;
+      if (/^https?:\/\/\S+$/.test(raw)) return `[${raw}](${raw})`;
       const text = (node.textContent || '').replace(/`/g, '\\`');
       return `\`${text}\``;
     }
@@ -438,9 +451,14 @@
     }
     if (tag === 'a') {
       const href = node.getAttribute('href') || '';
-      const label = [...node.childNodes].map(serializeInline).join('').trim();
+      const rawLabel = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      const inner = [...node.childNodes].map(serializeInline).join('').trim();
+      const label = (rawLabel && /^https?:\/\//i.test(rawLabel)) ? rawLabel : (inner || rawLabel);
       if (!label) return '';
-      if (href && /^https?:\/\//i.test(href)) return `[${label}](${href})`;
+      if (href && /^https?:\/\//i.test(href)) {
+        const safeLabel = label.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+        return `[${safeLabel}](${href})`;
+      }
       return label;
     }
     return [...node.childNodes].map(serializeInline).join('');
