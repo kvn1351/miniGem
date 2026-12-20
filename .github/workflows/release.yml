@@ -1,0 +1,93 @@
+name: Release macOS (ARM64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.0.9)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-arm64:
+    name: Build & Release (Apple Silicon arm64)
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag & version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Inspect toolchain
+        run: |
+          uname -m
+          sw_vers
+          swift --version
+
+      - name: Build miniGem.app (arm64)
+        run: |
+          swift build -c release --arch arm64
+          BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/miniGem"
+          mkdir -p miniGem.app/Contents/MacOS miniGem.app/Contents/Resources
+          cp "$BIN_PATH" miniGem.app/Contents/MacOS/miniGem
+          cp Resources/Info.plist miniGem.app/Contents/Info.plist
+          cp Resources/*.js Resources/miniGem.icns miniGem.app/Contents/Resources/
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.meta.outputs.version }}" miniGem.app/Contents/Info.plist
+          codesign --force --deep --sign - --timestamp=none miniGem.app
+          lipo -info miniGem.app/Contents/MacOS/miniGem
+
+      - name: Package ZIP and DMG
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP_NAME="miniGem-${TAG}-arm64.zip"
+          DMG_NAME="miniGem-${TAG}-arm64.dmg"
+
+          # Clean macOS app zip preserving resource forks & bundle permissions
+          ditto -c -k --sequesterRsrc --keepParent miniGem.app "$ZIP_NAME"
+
+          # Drag-to-Applications DMG
+          mkdir -p dmg-stage
+          cp -R miniGem.app dmg-stage/
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create \
+            -volname "miniGem ${TAG}" \
+            -srcfolder dmg-stage \
+            -ov \
+            -format UDZO \
+            "$DMG_NAME"
+          rm -rf dmg-stage
+
+          shasum -a 256 "$ZIP_NAME" "$DMG_NAME" > SHA256SUMS.txt
+          ls -lh "$ZIP_NAME" "$DMG_NAME" SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP_NAME="miniGem-${TAG}-arm64.zip"
+          DMG_NAME="miniGem-${TAG}-arm64.dmg"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_NAME" "$DMG_NAME" SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" "$ZIP_NAME" "$DMG_NAME" SHA256SUMS.txt \
+              --title "miniGem ${TAG}" \
+              --generate-notes
+          fi
