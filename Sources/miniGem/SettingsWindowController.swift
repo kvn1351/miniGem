@@ -81,8 +81,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window?.close()
     }
 
-    func applyAppearance(isDark: Bool) {
-        window?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+    func applyAppearance(mode: AppThemeMode) {
+        switch mode {
+        case .system:
+            window?.appearance = nil
+        case .light:
+            window?.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            window?.appearance = NSAppearance(named: .darkAqua)
+        }
     }
 
     private func ensureWindow() -> SettingsModalWindow {

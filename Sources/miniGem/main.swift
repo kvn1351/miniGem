@@ -26,8 +26,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private var overlayMenuItem: NSMenuItem?
     private var screenshotAreaMenuItem: NSMenuItem?
     private var screenshotActiveAppMenuItem: NSMenuItem?
+    private var themeMode: AppThemeMode = .system
     private var isDarkMode: Bool = true
-    private var hasExplicitThemeOverride = false
+    private var systemThemeObserver: NSObjectProtocol?
 
     override init() {
         window = MainAppWindow(
@@ -111,13 +112,23 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         window.center()
 
         if let saved = UserDefaults.standard.string(forKey: "miniGemTheme"),
-           saved == "dark" || saved == "light" {
-            hasExplicitThemeOverride = true
-            isDarkMode = (saved == "dark")
+           let parsed = AppThemeMode(rawValue: saved) {
+            themeMode = parsed
         } else {
-            isDarkMode = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            themeMode = .system
         }
-        applyAppAppearance(isDark: isDarkMode, pushToWeb: false)
+        applyThemeMode(themeMode, pushToWeb: false)
+
+        systemThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.themeMode == .system else { return }
+                self.applyThemeMode(.system, pushToWeb: true)
+            }
+        }
 
         overlay.onOpenInMainWindow = { [weak self] url in
             self?.openConversationInMainWindow(url)
@@ -156,11 +167,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                 await self.pushSettingsPatchToWeb(patch)
             }
         }
-        settingsStore.onSetDarkMode = { [weak self] dark in
+        settingsStore.onSetThemeMode = { [weak self] mode in
             guard let self else { return }
-            self.hasExplicitThemeOverride = true
-            UserDefaults.standard.set(dark ? "dark" : "light", forKey: "miniGemTheme")
-            self.applyAppAppearance(isDark: dark, pushToWeb: true)
+            UserDefaults.standard.set(mode.rawValue, forKey: "miniGemTheme")
+            self.applyThemeMode(mode, pushToWeb: true)
         }
 
         makeMenu()
@@ -344,10 +354,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     @objc private func toggleTheme() {
-        hasExplicitThemeOverride = true
-        let nextDark = !isDarkMode
-        UserDefaults.standard.set(nextDark ? "dark" : "light", forKey: "miniGemTheme")
-        applyAppAppearance(isDark: nextDark, pushToWeb: true)
+        let nextMode: AppThemeMode = isDarkMode ? .light : .dark
+        UserDefaults.standard.set(nextMode.rawValue, forKey: "miniGemTheme")
+        applyThemeMode(nextMode, pushToWeb: true)
     }
 
     private func installTitlebarThemeButton() {
@@ -386,21 +395,38 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         themeMenuItem?.title = isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"
     }
 
-    private func applyAppAppearance(isDark: Bool, pushToWeb: Bool) {
-        isDarkMode = isDark
-        let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+    private static func systemIsDark() -> Bool {
+        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    }
+
+    private func applyThemeMode(_ mode: AppThemeMode, pushToWeb: Bool) {
+        themeMode = mode
+        let resolvedDark: Bool
+        let appearance: NSAppearance?
+        switch mode {
+        case .system:
+            resolvedDark = Self.systemIsDark()
+            appearance = nil
+        case .light:
+            resolvedDark = false
+            appearance = NSAppearance(named: .aqua)
+        case .dark:
+            resolvedDark = true
+            appearance = NSAppearance(named: .darkAqua)
+        }
+        isDarkMode = resolvedDark
         NSApp.appearance = appearance
         window.appearance = appearance
-        backdrop.updateAppearance(isDark: isDark)
-        overlay.applyAppearance(isDark: isDark)
-        settingsController.applyAppearance(isDark: isDark)
-        settingsStore.syncDarkMode(isDark)
+        backdrop.updateAppearance(isDark: resolvedDark)
+        overlay.applyAppearance(isDark: resolvedDark)
+        settingsController.applyAppearance(mode: mode)
+        settingsStore.syncThemeMode(mode)
         updateThemeButtonIcon()
         if pushToWeb {
             Task {
                 _ = try? await web.callAsyncJavaScript(
                     "return await globalThis.miniGem('set-theme', value)",
-                    arguments: ["value": isDark ? "dark" : "light"],
+                    arguments: ["value": resolvedDark ? "dark" : "light"],
                     in: nil,
                     contentWorld: world
                 )
@@ -615,11 +641,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             }
             return
         }
-        guard message.name == "miniGemLayout", let dict = message.body as? [String: Any] else { return }
-        let reportedDark = dict["isDark"] as? Bool ?? false
-        if !hasExplicitThemeOverride && isDarkMode != reportedDark {
-            applyAppAppearance(isDark: reportedDark, pushToWeb: false)
-        }
+        guard message.name == "miniGemLayout", let _ = message.body as? [String: Any] else { return }
     }
 
     // MARK: - WKNavigationDelegate
@@ -643,7 +665,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let host = webView.url?.host
-        if host == home.host && hasExplicitThemeOverride {
+        if host == home.host {
             Task {
                 _ = try? await web.callAsyncJavaScript(
                     "return await globalThis.miniGem('set-theme', value)",

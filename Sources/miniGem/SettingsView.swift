@@ -64,9 +64,10 @@ struct SettingsView: View {
     private var generalTab: some View {
         Form {
             Section("Theme") {
-                Picker("Appearance", selection: $store.isDarkMode) {
-                    Text("Light").tag(false)
-                    Text("Dark").tag(true)
+                Picker("Appearance", selection: $store.themeMode) {
+                    Text("System").tag(AppThemeMode.system)
+                    Text("Light").tag(AppThemeMode.light)
+                    Text("Dark").tag(AppThemeMode.dark)
                 }
                 .pickerStyle(.segmented)
             }

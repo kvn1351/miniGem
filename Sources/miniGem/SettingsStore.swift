@@ -1,5 +1,13 @@
 import Foundation
 
+enum AppThemeMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+}
+
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
     case appearance
@@ -41,10 +49,10 @@ final class SettingsStore: ObservableObject {
     @Published var selectedTab: SettingsTab = .general
 
     // App appearance (synced with main window + overlay)
-    @Published var isDarkMode: Bool = true {
+    @Published var themeMode: AppThemeMode = .system {
         didSet {
-            guard !isHydrating, oldValue != isDarkMode else { return }
-            onSetDarkMode?(isDarkMode)
+            guard !isHydrating, oldValue != themeMode else { return }
+            onSetThemeMode?(themeMode)
         }
     }
 
@@ -134,7 +142,7 @@ final class SettingsStore: ObservableObject {
 
     var onLoadFromWeb: ((Bool) async -> [String: Any]?)?
     var onApplyPatchToWeb: (([String: Any]) -> Void)?
-    var onSetDarkMode: ((Bool) -> Void)?
+    var onSetThemeMode: ((AppThemeMode) -> Void)?
 
     private var isHydrating = false
 
@@ -203,10 +211,10 @@ final class SettingsStore: ObservableObject {
         SettingsOption(id: "custom", label: "Custom font…"),
     ]
 
-    func syncDarkMode(_ dark: Bool) {
-        guard isDarkMode != dark else { return }
+    func syncThemeMode(_ mode: AppThemeMode) {
+        guard themeMode != mode else { return }
         isHydrating = true
-        isDarkMode = dark
+        themeMode = mode
         isHydrating = false
     }
 
