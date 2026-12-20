@@ -121,28 +121,18 @@
     return best;
   };
 
-  let lastSurface = null;
-  const detectMainSurfaceColor = (sidebarWidth) => {
-    const vh = window.innerHeight;
-    const vw = window.innerWidth;
-    const probeX = Math.min(vw - 24, Math.max(sidebarWidth + 60, Math.round(vw * 0.6)));
-    const probeY = Math.round(vh * 0.12);
-    const stack = document.elementsFromPoint(probeX, probeY);
-    for (const el of stack) {
-      if (el.hasAttribute('data-minigem-shell') || el.hasAttribute('data-minigem-sidebar')) continue;
-      const bg = parseRGBA(getComputedStyle(el).backgroundColor);
-      if (bg && bg.a >= 0.9) {
-        const chroma = Math.max(bg.r, bg.g, bg.b) - Math.min(bg.r, bg.g, bg.b);
-        if (chroma <= 24) {
-          lastSurface = bg;
-          return bg;
-        }
-      }
-    }
-    // Check CSS custom property --gem-sys-color--surface on body
-    const bodyStyle = document.body ? getComputedStyle(document.body) : null;
-    if (bodyStyle) {
-      const token = bodyStyle.getPropertyValue('--gem-sys-color--surface').trim();
+  const readThemeSurfaceColor = () => {
+    const isDark = document.body?.classList.contains('dark-theme')
+      || document.documentElement.classList.contains('dark-theme')
+      || document.body?.getAttribute('data-theme') === 'dark'
+      || document.documentElement.style.colorScheme === 'dark'
+      || (document.documentElement.style.colorScheme !== 'light'
+          && window.matchMedia?.('(prefers-color-scheme: dark)')?.matches);
+
+    // Read Gemini's stable theme surface token directly—never probe scrolling chat elements
+    if (document.body) {
+      const token = getComputedStyle(document.body).getPropertyValue('--gem-sys-color--surface').trim()
+        || getComputedStyle(document.documentElement).getPropertyValue('--gem-sys-color--surface').trim();
       if (token) {
         const probe = document.createElement('div');
         probe.style.color = token;
@@ -151,12 +141,15 @@
         const parsed = parseRGBA(getComputedStyle(probe).color);
         probe.remove();
         if (parsed) {
-          lastSurface = parsed;
-          return parsed;
+          const lum = 0.299 * parsed.r + 0.587 * parsed.g + 0.114 * parsed.b;
+          return { surface: parsed, isDark: lum < 128 };
         }
       }
     }
-    return lastSurface;
+    return {
+      surface: isDark ? { r: 19, g: 19, b: 20, a: 1 } : { r: 255, g: 255, b: 255, a: 1 },
+      isDark: Boolean(isDark),
+    };
   };
 
   let activeSidebar = null;
@@ -192,7 +185,9 @@
   const applyGlassSidebar = () => {
     try {
       const handler = window.webkit?.messageHandlers?.miniGemLayout;
-      const sidebar = findSidebarElement();
+      const sidebar = (activeSidebar && activeSidebar.isConnected && activeSidebar.getBoundingClientRect().width > 20)
+        ? activeSidebar
+        : findSidebarElement();
 
       if (activeSidebar && activeSidebar !== sidebar) {
         activeSidebar.removeAttribute('data-minigem-sidebar');
@@ -254,22 +249,14 @@
 
       document.documentElement.classList.toggle('minigem-sidebar-hidden', sidebarWidth < 20);
 
-      const surface = detectMainSurfaceColor(sidebarWidth);
-      let isDark = document.body?.classList.contains('dark-theme')
-        || document.documentElement.classList.contains('dark-theme')
-        || document.body?.getAttribute('data-theme') === 'dark';
-      if (surface) {
-        const lum = 0.299 * surface.r + 0.587 * surface.g + 0.114 * surface.b;
-        isDark = lum < 128;
-      }
-
+      const { surface, isDark } = readThemeSurfaceColor();
       if (handler) {
         const payload = {
           sidebarWidth,
           isDark,
-          surfaceR: surface ? surface.r / 255 : (isDark ? 0.075 : 1.0),
-          surfaceG: surface ? surface.g / 255 : (isDark ? 0.075 : 1.0),
-          surfaceB: surface ? surface.b / 255 : (isDark ? 0.078 : 1.0),
+          surfaceR: surface.r / 255,
+          surfaceG: surface.g / 255,
+          surfaceB: surface.b / 255,
         };
         const key = `${payload.sidebarWidth}|${payload.isDark}|${payload.surfaceR.toFixed(3)}|${payload.surfaceG.toFixed(3)}|${payload.surfaceB.toFixed(3)}`;
         if (key !== lastReportedKey) {
@@ -293,20 +280,44 @@
     applyGlassSidebar();
     const ro = new ResizeObserver(scheduleLayout);
     if (document.documentElement) ro.observe(document.documentElement);
-    const mo = new MutationObserver(() => {
+
+    const attachSidebarObservers = () => {
       if (activeSidebar && !activeSidebar.dataset.minigemRo) {
         activeSidebar.dataset.minigemRo = '1';
         ro.observe(activeSidebar);
+        // Only observe mutations inside the sidebar itself (not the scrolling chat thread)
+        const sidebarMo = new MutationObserver(scheduleLayout);
+        sidebarMo.observe(activeSidebar, { childList: true, subtree: true });
       }
+    };
+    attachSidebarObservers();
+
+    // Observe only theme attribute changes on <html> and <body> (never subtree chat scroll mutations)
+    const themeMo = new MutationObserver(() => {
+      lastReportedKey = '';
       scheduleLayout();
     });
-    if (document.body) {
-      mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'], childList: true, subtree: true });
-    }
+    const attrOpts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] };
+    themeMo.observe(document.documentElement, attrOpts);
+    if (document.body) themeMo.observe(document.body, attrOpts);
+
     window.addEventListener('resize', scheduleLayout, { passive: true });
-    setTimeout(applyGlassSidebar, 250);
-    setTimeout(applyGlassSidebar, 900);
-    setTimeout(applyGlassSidebar, 2200);
+    window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener('change', () => {
+      lastReportedKey = '';
+      scheduleLayout();
+    });
+    // Catch sidebar toggle clicks immediately without watching chat content mutations
+    document.addEventListener('click', () => {
+      setTimeout(() => {
+        applyGlassSidebar();
+        attachSidebarObservers();
+      }, 60);
+      setTimeout(applyGlassSidebar, 320);
+    }, true);
+
+    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); }, 300);
+    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); }, 1000);
+    setTimeout(() => { applyGlassSidebar(); attachSidebarObservers(); }, 2500);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observeLayout, { once: true });
   else observeLayout();
@@ -397,7 +408,6 @@
     // Reset cached sidebar surface colors so light/dark swap re-evaluates cleanly
     document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
     document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
-    lastSurface = null;
     lastReportedKey = '';
     requestAnimationFrame(() => {
       applyGlassSidebar();
