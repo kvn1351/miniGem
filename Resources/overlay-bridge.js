@@ -39,12 +39,137 @@
     return candidates.find(el => el && el.getClientRects().length > 0) || null;
   };
 
+  let cachedThinkingKey = '';
+  let cachedThinkingModel = '';
+  let cachedThinkingLevel = '';
+  let probingThinking = false;
+  let busyWithAction = false;
+
+  const readInlineThinkingLevel = (btn) => {
+    const switcher = btn?.closest?.('bard-mode-switcher');
+    if (switcher) {
+      for (const el of switcher.querySelectorAll('button, [role="button"], span, div')) {
+        if (el === btn || el.contains(btn) || btn.contains(el)) continue;
+        if (el.children.length > 0) continue;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        const m = t.match(/^(minimal|low|medium|high|max|auto|off)$/i);
+        if (m) return m[1].toLowerCase();
+      }
+    }
+    const aria = (btn?.getAttribute?.('aria-label') || '').trim();
+    const am = aria.match(/thinking(?:\s+level)?[:\s-]+(minimal|low|medium|high|max|auto|off)/i);
+    if (am) return am[1].toLowerCase();
+    return '';
+  };
+
+  const probeThinkingLevel = async (baseModel) => {
+    if (probingThinking || busyWithAction || !baseModel || attaching || stopButton()) return;
+    const key = `${location.pathname}::${baseModel}`;
+    if (cachedThinkingKey === key) return;
+    const btn = [...document.querySelectorAll('bard-mode-switcher button, button[aria-label^="Open mode picker"]')]
+      .find(el => el.getClientRects().length > 0);
+    if (!btn || btn.getAttribute('aria-expanded') === 'true') return;
+
+    probingThinking = true;
+    try {
+      const inline = readInlineThinkingLevel(btn);
+      if (inline) {
+        cachedThinkingKey = key;
+        cachedThinkingModel = baseModel;
+        cachedThinkingLevel = inline;
+        pushState(true);
+        return;
+      }
+
+      const sendKey = (k, code) => btn.dispatchEvent(new KeyboardEvent('keydown', {
+        key: k, code: k, keyCode: code, which: code, bubbles: true,
+      }));
+      sendKey('ArrowDown', 40);
+
+      const visible = (el) => el && el.getClientRects().length > 0;
+      const deadline = Date.now() + 2400;
+      let submenu = null;
+      while (Date.now() < deadline && !busyWithAction) {
+        const listView = document.querySelector('bard-mode-switcher .periodic-compact-container .list-view-btn');
+        if (visible(listView)) listView.click();
+        submenu = [...document.querySelectorAll('[role="menuitem"]')]
+          .find(el => visible(el) && el.getAttribute('value') === 'thinking_level');
+        const anyOptions = [...document.querySelectorAll('[role="menuitemradio"]')].some(visible);
+        if (submenu || (anyOptions && Date.now() > deadline - 1600)) break;
+        await sleep(80);
+      }
+
+      let detected = '';
+      if (submenu && !busyWithAction) {
+        // Some Gemini builds display the active level directly inside the thinking_level menuitem
+        const lines = (submenu.innerText || submenu.textContent || '')
+          .split('\n')
+          .map(s => s.trim())
+          .filter(Boolean);
+        const directLine = lines.find(l => /^(minimal|low|medium|high|max|auto|off)$/i.test(l));
+        if (directLine) {
+          detected = directLine.toLowerCase();
+        } else {
+          let lastClick = 0;
+          const subDeadline = Date.now() + 1800;
+          while (Date.now() < subDeadline && !busyWithAction) {
+            if (submenu.getAttribute('aria-expanded') !== 'true' && Date.now() - lastClick >= 260) {
+              lastClick = Date.now();
+              submenu.click();
+            }
+            const checked = [...document.querySelectorAll('[role="menuitemradio"]')]
+              .find(el => visible(el) && !el.hasAttribute('data-mode-id') && el.getAttribute('aria-checked') === 'true');
+            if (checked) {
+              const raw = (checked.querySelector('.label')?.textContent || checked.innerText || checked.textContent || '')
+                .split('\n')[0].replace(/\s+/g, ' ').trim();
+              if (raw) {
+                detected = raw.toLowerCase();
+                break;
+              }
+            }
+            await sleep(80);
+          }
+        }
+      }
+
+      sendKey('Escape', 27);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+      await sleep(60);
+
+      cachedThinkingKey = key;
+      cachedThinkingModel = baseModel;
+      cachedThinkingLevel = detected;
+      pushState(true);
+    } catch (_) {
+      cachedThinkingKey = key;
+    } finally {
+      probingThinking = false;
+    }
+  };
+
   const currentModelName = () => {
     const btn = [...document.querySelectorAll('bard-mode-switcher button, button[aria-label^="Open mode picker"]')]
       .find(el => el.getClientRects().length > 0);
     if (!btn) return '';
-    const text = (btn.innerText || btn.textContent || '').replace(/\s+/g, ' ').trim();
-    return text.slice(0, 40);
+    const base = (btn.innerText || btn.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!base) return '';
+    if (base.includes('(')) return base;
+
+    const key = `${location.pathname}::${base}`;
+    const inline = readInlineThinkingLevel(btn);
+    if (inline) {
+      cachedThinkingKey = key;
+      cachedThinkingModel = base;
+      cachedThinkingLevel = inline;
+      return `${base} (${inline})`;
+    }
+    if (cachedThinkingKey !== key && !probingThinking && !busyWithAction && !attaching && !stopButton()) {
+      setTimeout(() => void probeThinkingLevel(base), 250);
+    }
+    if (cachedThinkingModel === base && cachedThinkingLevel) {
+      return `${base} (${cachedThinkingLevel})`;
+    }
+    return base;
   };
 
   const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -734,9 +859,15 @@
       return '';
     }
     if (action === 'listen') {
-      const err = await startOfficialListen(payload?.turnIndex);
-      setTimeout(() => pushState(true), 200);
-      return err;
+      busyWithAction = true;
+      try {
+        if (probingThinking) await wait(() => !probingThinking, 1500);
+        const err = await startOfficialListen(payload?.turnIndex);
+        setTimeout(() => pushState(true), 200);
+        return err;
+      } finally {
+        busyWithAction = false;
+      }
     }
     if (action === 'stop-listen') {
       stopOfficialListen();
@@ -744,44 +875,50 @@
       return '';
     }
     if (action === 'send') {
-      if (signInControl()) return 'sign-in-required';
-      const box = await wait(editor, 15000);
-      if (!box) return 'Gemini composer did not load. Try reloading.';
+      busyWithAction = true;
+      try {
+        if (probingThinking) await wait(() => !probingThinking, 1500);
+        if (signInControl()) return 'sign-in-required';
+        const box = await wait(editor, 15000);
+        if (!box) return 'Gemini composer did not load. Try reloading.';
 
-      // Wait if an image pre-upload is still in flight
-      if (attaching) {
-        await wait(() => !attaching, 30000);
-      }
-      // If payload includes an image that wasn't pre-uploaded yet, upload it now
-      if (payload?.image && previews().length === 0) {
-        const err = await attachFile(payload.image);
-        if (err) return err;
-      }
+        // Wait if an image pre-upload is still in flight
+        if (attaching) {
+          await wait(() => !attaching, 30000);
+        }
+        // If payload includes an image that wasn't pre-uploaded yet, upload it now
+        if (payload?.image && previews().length === 0) {
+          const err = await attachFile(payload.image);
+          if (err) return err;
+        }
 
-      const text = (payload?.text || '').trim();
-      if (text) {
-        setPromptText(box, text);
-      }
+        const text = (payload?.text || '').trim();
+        if (text) {
+          setPromptText(box, text);
+        }
 
-      // Wait briefly for the Send button to become enabled
-      const btn = await wait(() => {
-        const b = sendButton();
-        if (!b) return null;
-        if (b.disabled || b.getAttribute('aria-disabled') === 'true') return null;
-        return b;
-      }, 6000);
+        // Wait briefly for the Send button to become enabled
+        const btn = await wait(() => {
+          const b = sendButton();
+          if (!b) return null;
+          if (b.disabled || b.getAttribute('aria-disabled') === 'true') return null;
+          return b;
+        }, 6000);
 
-      if (!btn) {
-        // Fallback: synthesize Enter keypress in the editor
-        box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-        pushState(true);
+        if (!btn) {
+          // Fallback: synthesize Enter keypress in the editor
+          box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+          pushState(true);
+          return '';
+        }
+
+        btn.click();
+        setTimeout(() => pushState(true), 120);
+        setTimeout(() => pushState(true), 450);
         return '';
+      } finally {
+        busyWithAction = false;
       }
-
-      btn.click();
-      setTimeout(() => pushState(true), 120);
-      setTimeout(() => pushState(true), 450);
-      return '';
     }
     return 'Unknown overlay action.';
   };

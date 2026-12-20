@@ -165,6 +165,7 @@ struct QuickOverlayView: View {
                     Text(engine.modelName)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(.primary.opacity(0.06), in: Capsule())
