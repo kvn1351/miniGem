@@ -84,6 +84,30 @@
       overflow-y: auto !important;
       overflow-x: hidden !important;
     }
+    [data-minigem-sidebar="1"] ::-webkit-scrollbar,
+    [data-minigem-unified-scroll="1"]::-webkit-scrollbar {
+      width: 12px !important;
+      height: 12px !important;
+    }
+    [data-minigem-sidebar="1"] ::-webkit-scrollbar-track,
+    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-track,
+    [data-minigem-sidebar="1"] ::-webkit-scrollbar-corner,
+    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-corner {
+      background: transparent !important;
+    }
+    [data-minigem-sidebar="1"] ::-webkit-scrollbar-thumb,
+    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb {
+      background-color: var(--minigem-scrollbar-thumb, rgba(0, 0, 0, 0.36)) !important;
+      border-radius: 999px !important;
+      border: 3.5px solid transparent !important;
+      border-right-width: 4.5px !important;
+      background-clip: padding-box !important;
+      min-height: 28px !important;
+    }
+    [data-minigem-sidebar="1"] ::-webkit-scrollbar-thumb:hover,
+    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb:hover {
+      background-color: var(--minigem-scrollbar-thumb-hover, rgba(0, 0, 0, 0.56)) !important;
+    }
     [data-minigem-unified-scroll="1"] > * {
       flex: 0 0 auto !important;
       overflow: visible !important;
@@ -453,6 +477,8 @@
     const root = document.documentElement;
     root.style.setProperty('--minigem-main-surface', `rgb(${Math.round(surface.r)}, ${Math.round(surface.g)}, ${Math.round(surface.b)})`);
     root.style.setProperty('--minigem-divider-color', isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.09)');
+    root.style.setProperty('--minigem-scrollbar-thumb', isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(0, 0, 0, 0.36)');
+    root.style.setProperty('--minigem-scrollbar-thumb-hover', isDark ? 'rgba(255, 255, 255, 0.48)' : 'rgba(0, 0, 0, 0.56)');
     if (isDark !== lastReportedDark) {
       lastReportedDark = isDark;
       window.webkit?.messageHandlers?.miniGemLayout?.postMessage({ isDark });
