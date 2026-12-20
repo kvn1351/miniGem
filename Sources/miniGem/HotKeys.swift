@@ -19,7 +19,7 @@ final class HotKeys {
             Unmanaged<HotKeys>.fromOpaque(context).takeUnretainedValue().run(key.id)
             return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        for (id, code, modifiers, label) in [(1, kVK_Space, optionKey, "⌥Space"), (2, kVK_ANSI_3, cmdKey | shiftKey, "⇧⌘3")] {
+        for (id, code, modifiers, label) in [(1, kVK_Space, optionKey, "⌥Space"), (2, kVK_ANSI_2, cmdKey | shiftKey, "⇧⌘2")] {
             var ref: EventHotKeyRef?
             let key = EventHotKeyID(signature: 0x4D47454D, id: UInt32(id))
             if status == noErr, RegisterEventHotKey(UInt32(code), UInt32(modifiers), key, target, 0, &ref) == noErr, let ref {

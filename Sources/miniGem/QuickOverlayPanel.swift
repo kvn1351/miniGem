@@ -1,0 +1,281 @@
+import AppKit
+import SwiftUI
+
+final class FloatingAssistantPanel: NSPanel {
+    var onEscape: (() -> Void)?
+    var onPasteImage: ((ComposerImage) -> Bool)?
+    var onNewChatShortcut: (() -> Void)?
+    var onOpenInMainShortcut: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53 {
+            onEscape?()
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers?.lowercased()
+
+        if flags == .command {
+            switch chars {
+            case "v":
+                if let image = ComposerImage.fromClipboard(.general), onPasteImage?(image) == true {
+                    return true
+                }
+                if NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self) { return true }
+            case "c":
+                if NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self) { return true }
+            case "x":
+                if NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self) { return true }
+            case "a":
+                if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self) { return true }
+            case "z":
+                if NSApp.sendAction(Selector(("undo:")), to: nil, from: self) { return true }
+            case "n":
+                onNewChatShortcut?()
+                return true
+            case "o":
+                onOpenInMainShortcut?()
+                return true
+            case "w":
+                onEscape?()
+                return true
+            default:
+                break
+            }
+        } else if flags == [.command, .shift], chars == "z" {
+            if NSApp.sendAction(Selector(("redo:")), to: nil, from: self) { return true }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+@MainActor
+final class QuickOverlayController: ObservableObject {
+    let engine = GeminiOverlayEngine()
+    let speech = SpeechInputController()
+
+    @Published var draftText = ""
+    @Published private var focusTrigger = 0
+
+    var onOpenInMainWindow: ((URL?) -> Void)?
+    var onRequestSignIn: (() -> Void)?
+
+    private let panel: FloatingAssistantPanel
+    private let panelWidth: CGFloat = 600
+    private var currentHeight: CGFloat = 94
+    private var hasPositionedOnce = false
+    private var previousApp: NSRunningApplication?
+
+    init() {
+        panel = FloatingAssistantPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 94),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isMovableByWindowBackground = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+
+        speech.onTranscriptUpdate = { [weak self] text in
+            self?.draftText = text
+        }
+
+        panel.onEscape = { [weak self] in
+            guard let self else { return }
+            if self.speech.isListening {
+                self.speech.stop()
+            } else {
+                self.hide()
+            }
+        }
+        panel.onPasteImage = { [weak self] image in
+            guard let self else { return false }
+            self.engine.attachImage(image)
+            return true
+        }
+        panel.onNewChatShortcut = { [weak self] in
+            self?.startNewChat()
+        }
+        panel.onOpenInMainShortcut = { [weak self] in
+            self?.openCurrentThreadInMain()
+        }
+
+        let rootView = QuickOverlayHostView(controller: self)
+        let host = NSHostingView(rootView: rootView)
+        host.translatesAutoresizingMaskIntoConstraints = true
+        host.autoresizingMask = [.width, .height]
+        host.frame = panel.contentView?.bounds ?? NSRect(x: 0, y: 0, width: panelWidth, height: currentHeight)
+        panel.contentView = host
+    }
+
+    var isVisible: Bool { panel.isVisible }
+
+    func warmUp() {
+        engine.warmUpIfNeeded()
+    }
+
+    func toggle() {
+        if panel.isVisible && panel.isKeyWindow {
+            hide()
+        } else {
+            show()
+        }
+    }
+
+    func show() {
+        engine.warmUpIfNeeded()
+        rememberPreviousApp()
+        positionOnActiveScreenIfNeeded()
+        NSRunningApplication.current.activate(options: [])
+        panel.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
+        focusTrigger += 1
+    }
+
+    func showNewChatWithScreenshot(_ image: ComposerImage) {
+        speech.stop()
+        draftText = ""
+        engine.startNewChat(with: image)
+        rememberPreviousApp()
+        hasPositionedOnce = false
+        positionOnActiveScreenIfNeeded()
+        NSRunningApplication.current.activate(options: [])
+        panel.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
+        focusTrigger += 1
+    }
+
+    func startNewChat() {
+        speech.stop()
+        draftText = ""
+        engine.startNewChat(with: nil)
+        focusTrigger += 1
+    }
+
+    func submit() {
+        if speech.isListening {
+            speech.stop()
+        }
+        let text = draftText
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || engine.pendingImage != nil else { return }
+        draftText = ""
+        engine.send(prompt: text)
+        focusTrigger += 1
+    }
+
+    func openCurrentThreadInMain() {
+        speech.stop()
+        let url = engine.conversationURL
+        hide()
+        onOpenInMainWindow?(url)
+    }
+
+    func requestSignIn() {
+        speech.stop()
+        hide()
+        onRequestSignIn?()
+    }
+
+    func hide() {
+        speech.stop()
+        panel.orderOut(nil)
+        if let app = previousApp, app != NSRunningApplication.current, !app.isTerminated {
+            app.activate()
+        }
+        previousApp = nil
+    }
+
+    private func rememberPreviousApp() {
+        if let front = NSWorkspace.shared.frontmostApplication, front != NSRunningApplication.current {
+            previousApp = front
+        }
+    }
+
+    fileprivate func updateHeight(_ newHeight: CGFloat) {
+        let clamped = min(max(newHeight, 94), 560)
+        guard abs(clamped - currentHeight) > 1 else { return }
+        let oldFrame = panel.frame
+        let topY = oldFrame.maxY
+        currentHeight = clamped
+
+        var nextFrame = NSRect(
+            x: oldFrame.origin.x,
+            y: topY - clamped,
+            width: panelWidth,
+            height: clamped
+        )
+
+        if let screen = panel.screen ?? activeScreen() {
+            let visible = screen.visibleFrame
+            if nextFrame.minY < visible.minY + 16 {
+                nextFrame.origin.y = visible.minY + 16
+            }
+            if nextFrame.maxY > visible.maxY - 12 {
+                nextFrame.origin.y = visible.maxY - 12 - clamped
+            }
+        }
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().setFrame(nextFrame, display: true)
+        }
+    }
+
+    private func positionOnActiveScreenIfNeeded() {
+        let screen = activeScreen()
+        guard let visible = screen?.visibleFrame else { return }
+        if !hasPositionedOnce || !panel.isVisible {
+            let x = round(visible.midX - panelWidth / 2)
+            // Anchor top edge cleanly in upper-middle (Spotlight-style) so thread grows smoothly downward
+            let topY = round(visible.maxY - min(180, visible.height * 0.20))
+            let y = max(visible.minY + 24, topY - currentHeight)
+            panel.setFrame(NSRect(x: x, y: y, width: panelWidth, height: currentHeight), display: true)
+            hasPositionedOnce = true
+        }
+    }
+
+    private func activeScreen() -> NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+    }
+
+    fileprivate var currentFocusTrigger: Int { focusTrigger }
+}
+
+private struct QuickOverlayHostView: View {
+    @ObservedObject var controller: QuickOverlayController
+
+    var body: some View {
+        QuickOverlayView(
+            engine: controller.engine,
+            speech: controller.speech,
+            draftText: $controller.draftText,
+            focusTrigger: controller.currentFocusTrigger,
+            onSubmit: { controller.submit() },
+            onNewChat: { controller.startNewChat() },
+            onOpenInMain: { controller.openCurrentThreadInMain() },
+            onSignIn: { controller.requestSignIn() },
+            onClose: { controller.hide() },
+            onHeightChange: { controller.updateHeight($0) }
+        )
+    }
+}

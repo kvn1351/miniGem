@@ -6,8 +6,9 @@
     <key>CFBundleName</key><string>miniGem</string>
     <key>CFBundleIconFile</key><string>miniGem</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>2.0</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
-    <key>NSMicrophoneUsageDescription</key><string>Allow Gemini to transcribe your voice using its microphone button.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Allow miniGem to listen to your voice in the quick assistant overlay and Gemini dictation.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Allow miniGem to transcribe your speech directly into the quick assistant overlay.</string>
 </dict></plist>

@@ -1,0 +1,538 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+private final class MessageCopyStore: ObservableObject {
+    @Published var copiedID: String?
+
+    func copy(_ text: String, id: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedID = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+            if self?.copiedID == id { self?.copiedID = nil }
+        }
+    }
+}
+
+struct QuickOverlayView: View {
+    @ObservedObject var engine: GeminiOverlayEngine
+    @ObservedObject var speech: SpeechInputController
+    @Binding var draftText: String
+
+    let focusTrigger: Int
+    let onSubmit: () -> Void
+    let onNewChat: () -> Void
+    let onOpenInMain: () -> Void
+    let onSignIn: () -> Void
+    let onClose: () -> Void
+    let onHeightChange: (CGFloat) -> Void
+
+    @FocusState private var isInputFocused: Bool
+    @StateObject private var copyStore = MessageCopyStore()
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var hasThread: Bool { !engine.messages.isEmpty }
+    private var hasAttachment: Bool { engine.pendingImage != nil }
+
+    private var glowMode: SiriGlowOverlay.Mode {
+        if speech.isListening { return .listening }
+        if engine.isGenerating { return .thinking }
+        return .idle
+    }
+
+    private var canSend: Bool {
+        !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || engine.pendingImage != nil
+    }
+
+    private var targetHeight: CGFloat {
+        if hasThread {
+            return 520
+        }
+        var height: CGFloat = 74
+        if hasAttachment { height += 84 }
+        if engine.signedOut { height += 54 }
+        if engine.errorBanner != nil || speech.errorMessage != nil { height += 44 }
+        return height
+    }
+
+    var body: some View {
+        ZStack {
+            LiquidGlassBackdrop(cornerRadius: 26, tint: nil, clearStyle: false)
+
+            VStack(spacing: 0) {
+                if hasThread {
+                    headerBar
+                    Divider().opacity(0.18)
+                    threadScrollView
+                    Divider().opacity(0.16)
+                }
+
+                if engine.signedOut {
+                    signInBanner
+                }
+
+                if let error = speech.errorMessage ?? engine.errorBanner {
+                    errorPill(error)
+                }
+
+                if let image = engine.pendingImage {
+                    attachmentStrip(image)
+                }
+
+                composerBar
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+
+            // Specular Liquid Glass hairline rim
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(colorScheme == .dark ? 0.30 : 0.65),
+                            Color.white.opacity(colorScheme == .dark ? 0.08 : 0.22),
+                            Color.white.opacity(colorScheme == .dark ? 0.16 : 0.40),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+                .allowsHitTesting(false)
+
+            // Siri / Apple Intelligence animated border glow
+            SiriGlowOverlay(
+                mode: glowMode,
+                audioLevel: speech.audioLevel,
+                cornerRadius: 26
+            )
+        }
+        .padding(10) // Breathing room for the outer Siri glow halo so it never clips
+        .onAppear {
+            onHeightChange(targetHeight + 20)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                isInputFocused = true
+            }
+        }
+        .onChange(of: targetHeight) { _, newValue in
+            onHeightChange(newValue + 20)
+        }
+        .onChange(of: focusTrigger) { _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                isInputFocused = true
+            }
+        }
+    }
+
+    // MARK: - Header Bar
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color(red: 0.30, green: 0.64, blue: 1.0), Color(red: 0.78, green: 0.42, blue: 0.98)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Text("Gemini")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.92))
+                if !engine.modelName.isEmpty {
+                    Text(engine.modelName)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(.primary.opacity(0.06), in: Capsule())
+                }
+            }
+
+            Spacer()
+
+            HeaderPillButton(
+                title: "New",
+                systemImage: "plus",
+                helpText: "New Chat (⌘N)",
+                action: onNewChat
+            )
+
+            HeaderPillButton(
+                title: "Open in Gemini",
+                systemImage: "arrow.up.right.square",
+                helpText: "Continue this thread in full Gemini (⌘O)",
+                action: onOpenInMain
+            )
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(.primary.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss (Esc)")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Full Conversation Thread
+
+    private var threadScrollView: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(engine.messages) { msg in
+                        messageRow(msg)
+                            .id(msg.id)
+                    }
+                    Color.clear
+                        .frame(height: 2)
+                        .id("bottom-anchor")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+            }
+            .onChange(of: engine.messages.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                }
+            }
+            .onChange(of: engine.messages.last?.text) { _, _ in
+                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func messageRow(_ msg: OverlayMessage) -> some View {
+        if msg.role == .user {
+            HStack {
+                Spacer(minLength: 48)
+                VStack(alignment: .trailing, spacing: 8) {
+                    if let data = msg.imageData, let nsImage = NSImage(data: data) {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: 220, maxHeight: 140)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+                            )
+                    } else if msg.hasAttachment {
+                        Label("Attached image", systemImage: "photo")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !msg.text.isEmpty {
+                        Text(msg.text)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
+                )
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if msg.isThinking && msg.text.isEmpty {
+                    ThinkingShimmerRow()
+                } else {
+                    MarkdownThreadView(markdown: msg.text)
+
+                    if !msg.isStreaming && !msg.text.isEmpty {
+                        HStack(spacing: 10) {
+                            Button {
+                                copyStore.copy(msg.text, id: msg.id)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: copyStore.copiedID == msg.id ? "checkmark" : "doc.on.doc")
+                                    Text(copyStore.copiedID == msg.id ? "Copied" : "Copy")
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(copyStore.copiedID == msg.id ? Color.green : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: - Banners & Attachment Strip
+
+    private var signInBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "person.crop.circle.badge.exclamationmark")
+                .font(.system(size: 15))
+                .foregroundStyle(.orange)
+            Text("Sign in to Gemini once in the main window to chat here.")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.primary.opacity(0.88))
+                .lineLimit(2)
+            Spacer()
+            Button("Sign In", action: onSignIn)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.orange.opacity(0.10))
+    }
+
+    private func errorPill(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(.primary.opacity(0.85))
+                .lineLimit(2)
+            Spacer()
+            Button {
+                engine.errorBanner = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.red.opacity(0.10))
+    }
+
+    private func attachmentStrip(_ image: ComposerImage) -> some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .topTrailing) {
+                if let nsImage = NSImage(data: image.data) {
+                    Image(nsImage: nsImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 68, height: 52)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(.white.opacity(0.25), lineWidth: 0.8)
+                        )
+                }
+
+                if engine.isUploadingImage {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(.black.opacity(0.38))
+                        .frame(width: 68, height: 52)
+                        .overlay {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        }
+                }
+
+                Button {
+                    engine.clearPendingImage()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color.black.opacity(0.65))
+                }
+                .buttonStyle(.plain)
+                .offset(x: 5, y: -5)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(image.name)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.9))
+                Text(engine.isUploadingImage ? "Attaching to new Gemini chat…" : "Ready — type or speak your prompt")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+    }
+
+    // MARK: - Composer Bar
+
+    private var composerBar: some View {
+        HStack(spacing: 10) {
+            // Left icon: Gemini Sparkle or live Siri Waveform when speaking
+            if speech.isListening {
+                SiriWaveformBars(audioLevel: speech.audioLevel)
+                    .frame(width: 30)
+                    .transition(.scale.combined(with: .opacity))
+            } else {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color(red: 0.30, green: 0.64, blue: 1.0), Color(red: 0.80, green: 0.42, blue: 0.98)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 30)
+            }
+
+            // Prompt input field
+            TextField(
+                speech.isListening
+                    ? "Listening…"
+                    : (hasThread ? "Ask a follow-up…" : (hasAttachment ? "Ask about this screenshot…" : "Ask Gemini anything…")),
+                text: $draftText,
+                axis: .vertical
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 15, weight: .regular))
+            .lineLimit(1...4)
+            .focused($isInputFocused)
+            .onSubmit {
+                if !NSEvent.modifierFlags.contains(.shift) {
+                    onSubmit()
+                }
+            }
+
+            // Mic Button (optional voice input with Siri glow)
+            Button {
+                speech.toggle(currentText: draftText)
+                isInputFocused = true
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(
+                            speech.isListening
+                                ? AnyShapeStyle(
+                                    LinearGradient(
+                                        colors: [Color(red: 0.25, green: 0.72, blue: 1.0), Color(red: 0.86, green: 0.36, blue: 0.84)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                : AnyShapeStyle(Color.primary.opacity(0.08))
+                        )
+                        .frame(width: 34, height: 34)
+                    Image(systemName: speech.isListening ? "mic.fill" : "mic")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(speech.isListening ? Color.white : Color.primary.opacity(0.82))
+                }
+            }
+            .buttonStyle(.plain)
+            .help(speech.isListening ? "Stop voice input" : "Speak your prompt")
+
+            // Send / Stop Button
+            if engine.isGenerating {
+                Button(action: { engine.stopGenerating() }) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.primary.opacity(0.14))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Stop response")
+            } else {
+                Button(action: onSubmit) {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                canSend
+                                    ? AnyShapeStyle(Color.accentColor)
+                                    : AnyShapeStyle(Color.primary.opacity(0.08))
+                            )
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.6))
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .help("Send (Return)")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: speech.isListening)
+    }
+}
+
+private struct HeaderPillButton: View {
+    let title: String
+    let systemImage: String
+    let helpText: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(.primary.opacity(0.82))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(.primary.opacity(0.07), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+    }
+}
+
+private struct ThinkingShimmerRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let phase = reduceMotion ? 0.8 : (0.5 + 0.5 * sin(t * 3.8))
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color(red: 0.30, green: 0.64, blue: 1.0), Color(red: 0.80, green: 0.42, blue: 0.98)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .scaleEffect(0.92 + 0.22 * phase)
+                    .opacity(0.55 + 0.45 * phase)
+                Text("Thinking…")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}

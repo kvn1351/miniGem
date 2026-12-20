@@ -3,50 +3,93 @@ import SwiftUI
 import WebKit
 
 @MainActor
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
-    private let window = GeminiWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 760),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
-    private let surface = NSView()
-    private let chatMinimum = NSSize(width: 370, height: 420)
-    private let web = WKWebView()
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private let window: NSWindow
+    private let backdrop = MainWindowBackdropView(frame: .zero)
+    private let web: WKWebView
     private let world = WKContentWorld.world(name: "miniGem")
     private let home = URL(string: "https://gemini.google.com/app")!
-    private var regularFrame: NSRect?
+    private let overlay = QuickOverlayController()
     private var hotKeys: HotKeys?
-    private var operation: Task<Void, Never>?
-    private var voiceTask: Task<Void, Never>?
-    private var microphoneObserver: NSKeyValueObservation?
-    private var capsule: (host: NSHostingView<VoiceCapsule>, chatFrame: NSRect)?
-    private var captureNavigation: WKNavigation?
-    private var pendingImage: ComposerImage?
+    private var screenshotTask: Task<Void, Never>?
+    private var lastLoadedHost: String?
+
+    override init() {
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 780),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        web = WKWebView(frame: .zero, configuration: config)
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         func script(_ name: String) -> String {
             try! String(contentsOf: Bundle.main.url(forResource: name, withExtension: "js")!, encoding: .utf8)
         }
         let source = script("bridge").replacingOccurrences(of: "// GEMINI_REFINED", with: script("content"))
-        web.configuration.userContentController.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
-                                                                           forMainFrameOnly: true, in: world))
+        let controller = web.configuration.userContentController
+        controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
+        controller.add(self, contentWorld: world, name: "miniGemLayout")
+        controller.add(self, contentWorld: world, name: "miniGemWindowDrag")
+
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
+        // Transparent WebView background lets native macOS translucent glass shine through Gemini's sidebar
+        web.setValue(false, forKey: "drawsBackground")
+
         window.delegate = self
         window.title = "miniGem"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.isReleasedWhenClosed = false
-        window.minSize = chatMinimum
-        window.contentView = surface
-        web.frame = surface.bounds
+        window.minSize = NSSize(width: 520, height: 440)
+
+        backdrop.frame = window.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 1120, height: 780)
+        backdrop.autoresizingMask = [.width, .height]
+        web.frame = backdrop.bounds
         web.autoresizingMask = [.width, .height]
-        surface.addSubview(web)
+        backdrop.addSubview(web)
+        window.contentView = backdrop
         window.center()
+
+        overlay.onOpenInMainWindow = { [weak self] url in
+            self?.openConversationInMainWindow(url)
+        }
+        overlay.onRequestSignIn = { [weak self] in
+            guard let self else { return }
+            self.showMainWindow()
+            Task { await self.performAction("sign-in") }
+        }
+
         makeMenu()
         hotKeys = HotKeys { [weak self] id in
-            if id == 1 { self?.voice() } else { self?.screenshot() }
+            Task { @MainActor in
+                if id == 1 {
+                    self?.toggleQuickOverlay()
+                } else {
+                    self?.screenshotToOverlay()
+                }
+            }
         }
-        show()
+
+        showMainWindow()
         web.load(URLRequest(url: home))
+
+        // Pre-warm the overlay's backing Gemini session shortly after launch so ⌥Space is instant
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            self?.overlay.warmUp()
+        }
+
         if let conflicts = hotKeys?.conflicts, !conflicts.isEmpty {
-            alert("Global shortcut unavailable: \(conflicts.joined(separator: ", ")). Free it in System Settings → Keyboard → Keyboard Shortcuts (check Screenshots for ⇧⌘3), then reopen miniGem. The Chat menu still works.")
+            alert("Global shortcut unavailable: \(conflicts.joined(separator: ", ")). Free it in System Settings → Keyboard → Keyboard Shortcuts, then reopen miniGem. The Chat menu still works.")
         }
     }
 
@@ -59,15 +102,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
         let app = menu("miniGem")
         app.addItem(withTitle: "Gemini Refined Settings…", action: #selector(settings), keyEquivalent: ",")
+        app.addItem(NSMenuItem.separator())
         app.addItem(withTitle: "Hide miniGem", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit miniGem", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
         let chat = menu("Chat")
         chat.addItem(withTitle: "New Chat", action: #selector(newChat), keyEquivalent: "n")
-        chat.addItem(withTitle: "Voice Prompt", action: #selector(voice), keyEquivalent: " ").keyEquivalentModifierMask = .option
-        chat.addItem(withTitle: "Screenshot to New Chat", action: #selector(screenshot), keyEquivalent: "3").keyEquivalentModifierMask = [.command, .shift]
-        chat.addItem(withTitle: "Toggle Floating Window", action: #selector(toggleFloat), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .shift]
+        chat.addItem(withTitle: "Quick Assistant Overlay", action: #selector(toggleQuickOverlay), keyEquivalent: " ").keyEquivalentModifierMask = .option
+        chat.addItem(withTitle: "Screenshot to Quick Overlay", action: #selector(screenshotToOverlay), keyEquivalent: "2").keyEquivalentModifierMask = [.command, .shift]
+        chat.addItem(NSMenuItem.separator())
         chat.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r")
-        chat.addItem(withTitle: "Close", action: #selector(closeWindow), keyEquivalent: "w")
+        chat.addItem(withTitle: "Close Window", action: #selector(closeWindow), keyEquivalent: "w")
+
         let edit = menu("Edit")
         for (name, action, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Select All", "selectAll:", "a")] {
             edit.addItem(withTitle: name, action: Selector(action), keyEquivalent: key)
@@ -78,217 +124,92 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         NSApp.mainMenu = bar
     }
 
-    private func show() {
+    private func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        if let capsule { window.makeFirstResponder(capsule.host) }
-        else { window.makeFirstResponder(web) }
+        window.makeFirstResponder(web)
+    }
+
+    private func openConversationInMainWindow(_ url: URL?) {
+        showMainWindow()
+        let target = url ?? home
+        if web.url != target {
+            web.load(URLRequest(url: target))
+        } else {
+            web.reload()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if capsule != nil { toggleFloat() }
-        show()
+        showMainWindow()
         return true
     }
 
-    private func cancel() {
-        operation?.cancel()
-        voiceTask?.cancel()
-        revealVoiceChat()
-        if web.microphoneCaptureState != .none {
-            web.setMicrophoneCaptureState(.none, completionHandler: nil)
-        }
-        pendingImage = nil
-        captureNavigation = nil
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        cancel()
-        if regularFrame != nil { toggleFloat() }
-    }
-    func applicationDidHide(_ notification: Notification) { cancel() }
-
-    @objc private func closeWindow() { window.close() }
-
-    @objc private func toggleFloat() {
-        revealVoiceChat()
-        if let frame = regularFrame {
-            window.level = .normal
-            window.collectionBehavior = []
-            window.styleMask.insert(.resizable)
-            window.setFrame(frame, display: true)
-            regularFrame = nil
-        } else if let frame = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame {
-            regularFrame = window.frame
-            window.styleMask.remove(.resizable)
-            window.level = .floating
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            window.setFrame(NSRect(x: frame.maxX - 456, y: frame.maxY - 576, width: 440, height: 560), display: true)
+    @objc private func closeWindow() {
+        if overlay.isVisible && !window.isKeyWindow {
+            overlay.hide()
+        } else {
+            window.close()
         }
     }
 
     @objc private func newChat() {
-        cancel()
-        show()
+        showMainWindow()
         web.load(URLRequest(url: home))
     }
 
-    @objc private func reload() { cancel(); web.reload() }
+    @objc private func reload() {
+        web.reload()
+    }
+
     @objc private func settings() {
-        if regularFrame != nil { toggleFloat() }
+        showMainWindow()
         Task { await self.performAction("settings") }
     }
 
-    @objc private func voice() {
-        if capsule != nil { stopVoice(); return }
-        guard window.attachedSheet == nil else { show(); return }
-        operation?.cancel()
-        voiceTask?.cancel()
-        if regularFrame == nil { toggleFloat() }
-        showVoiceCapsule()
-        voiceTask = Task { await startVoice() }
+    @objc private func toggleQuickOverlay() {
+        overlay.toggle()
     }
 
-    private func showVoiceCapsule() {
-        let size = VoiceCapsule.size
-        let host = NSHostingView(rootView: VoiceCapsule(startedAt: nil, stop: { [weak self] in self?.stopVoice() }))
-        capsule = (host, window.frame)
-        let visible = window.screen?.visibleFrame ?? window.frame
-        web.alphaValue = 0
-        web.autoresizingMask = []
-        window.styleMask = .borderless
-        window.minSize = .zero
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.isMovableByWindowBackground = true
-        window.setFrame(NSRect(x: visible.midX - size.width / 2, y: visible.minY + 60,
-                               width: size.width, height: size.height), display: true)
-        host.frame = surface.bounds
-        surface.addSubview(host)
-        window.onEscape = { [weak self] in self?.closeWindow() }
-        window.invalidateShadow()
-        microphoneObserver = web.observe(\.microphoneCaptureState, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.microphoneChanged() }
-        }
-        show()
-    }
-
-    private func revealVoiceChat() {
-        guard let capsule else { return }
-        voiceTask?.cancel()
-        microphoneObserver = nil
-        window.onEscape = nil
-        capsule.host.removeFromSuperview()
-        self.capsule = nil
-        window.styleMask = [.titled, .closable, .miniaturizable]
-        window.isMovableByWindowBackground = false
-        window.isOpaque = true
-        window.backgroundColor = .windowBackgroundColor
-        window.minSize = chatMinimum
-        window.setFrame(capsule.chatFrame, display: true)
-        web.frame = surface.bounds
-        web.autoresizingMask = [.width, .height]
-        web.alphaValue = 1
-        window.makeFirstResponder(web)
-        window.invalidateShadow()
-    }
-
-    private func microphoneChanged() {
-        guard let host = capsule?.host else { return }
-        switch web.microphoneCaptureState {
-        case .active where host.rootView.startedAt == nil:
-            host.rootView = VoiceCapsule(startedAt: Date(), stop: host.rootView.stop)
-            voiceTask?.cancel()
-        case .none where host.rootView.startedAt != nil:
-            revealVoiceChat()
-        default:
-            break
-        }
-    }
-
-    private func startVoice() async {
-        let deadline = ContinuousClock.now + .seconds(15)
-        do {
-            var clicked = false
-            repeat {
-                if !clicked, !web.isLoading {
-                    let status = try await callBridge("voice-start")
-                    try Task.checkCancellation()
-                    if status.isEmpty {
-                        clicked = true
-                        microphoneChanged()
-                    } else if status != "waiting" {
-                        alert(status)
-                        return
-                    }
-                }
-                try await Task.sleep(for: .milliseconds(clicked ? 500 : 150))
-            } while ContinuousClock.now < deadline
-            alert("Gemini’s microphone didn’t start. Check the microphone permission and try again.")
-        } catch is CancellationError {
-            return
-        } catch {
-            if !Task.isCancelled { alert("Open a Gemini chat and try the microphone again.") }
-        }
-    }
-
-    private func stopVoice() {
-        revealVoiceChat()
-        voiceTask = Task {
-            let status = try? await callBridge("voice-stop")
-            if !Task.isCancelled, status != "", web.microphoneCaptureState != .none {
-                web.setMicrophoneCaptureState(.none, completionHandler: nil)
-            }
-        }
-    }
-
-    @objc private func pasteFromClipboard(_ sender: Any?) {
-        guard window.isKeyWindow, web.url?.host == home.host,
-              let image = ComposerImage.fromClipboard(.general) else {
-            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
-            return
-        }
-        Task {
-            await performAction("paste-image", image: image)
-        }
-    }
-
-    @objc private func screenshot() {
-        guard window.attachedSheet == nil else { show(); return }
-        cancel()
-        operation = Task {
+    @objc private func screenshotToOverlay() {
+        screenshotTask?.cancel()
+        screenshotTask = Task { [weak self] in
+            guard let self else { return }
             do {
-                if !web.isLoading, web.url?.host == home.host,
-                   try await callBridge("upload-access") == "sign-in-required" {
-                    if !Task.isCancelled { showUploadSignIn() }
-                    return
-                }
-                guard !Task.isCancelled else { return }
                 guard CGPreflightScreenCaptureAccess() else {
-                    showCapturePermission()
+                    self.showCapturePermission()
                     return
                 }
-                guard let image = try await captureRegion() else { return }
+                // Hide overlay briefly if open so it doesn't obstruct the area being captured
+                let wasVisible = self.overlay.isVisible
+                if wasVisible { self.overlay.hide() }
+
+                guard let data = try await captureRegion() else {
+                    if wasVisible { self.overlay.show() }
+                    return
+                }
                 try Task.checkCancellation()
-                pendingImage = .screenshot(image)
-                show()
-                captureNavigation = web.load(URLRequest(url: home))
+                self.overlay.showNewChatWithScreenshot(.screenshot(data))
+            } catch is CancellationError {
+                return
             } catch {
-                guard !Task.isCancelled else { return }
-                if !CGPreflightScreenCaptureAccess() { showCapturePermission() }
-                else { alert(error.localizedDescription) }
+                if !CGPreflightScreenCaptureAccess() {
+                    self.showCapturePermission()
+                } else {
+                    self.alert(error.localizedDescription)
+                }
             }
         }
     }
 
     private func showCapturePermission() {
-        show()
+        showMainWindow()
         let sheet = NSAlert()
         sheet.messageText = "Allow screenshots in miniGem"
         sheet.informativeText = """
-        macOS requires Screen Recording access to capture a selected area. Drag to attach it to a new Gemini draft, or press Escape to cancel. The message stays unsent.
+        macOS requires Screen Recording access to capture a selected area into the quick assistant overlay.
 
-        Turn on miniGem under Screen & System Audio Recording. If it’s missing, click + and select miniGem.app. Reopen miniGem if prompted, then press ⇧⌘3 again.
+        Turn on miniGem under Screen & System Audio Recording. If it’s missing, click + and select miniGem.app. Reopen miniGem if prompted, then press ⇧⌘2 again.
         """
         sheet.addButton(withTitle: "Open System Settings")
         sheet.addButton(withTitle: "Cancel")
@@ -308,6 +229,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
     }
 
+    @objc private func pasteFromClipboard(_ sender: Any?) {
+        guard window.isKeyWindow, web.url?.host == home.host,
+              let image = ComposerImage.fromClipboard(.general) else {
+            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
+            return
+        }
+        Task {
+            await performAction("paste-image", image: image)
+        }
+    }
+
     private func callBridge(_ action: String, image: ComposerImage? = nil) async throws -> String {
         var arguments: [String: Any] = ["action": action, "value": NSNull()]
         if let image {
@@ -319,15 +251,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     private func showUploadSignIn() {
         guard window.attachedSheet == nil else { return }
-        show()
+        showMainWindow()
         let sheet = NSAlert()
         sheet.messageText = "Sign in to attach images"
-        sheet.informativeText = "Gemini isn’t processing images in this signed-out session. Sign in to Google in miniGem, then try the screenshot shortcut or paste the image again."
+        sheet.informativeText = "Sign in to Google in miniGem to attach screenshots or paste images."
         sheet.addButton(withTitle: "Sign In to Gemini")
         sheet.addButton(withTitle: "Cancel")
         sheet.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
-            if self.regularFrame != nil { self.toggleFloat() }
             Task { await self.performAction("sign-in") }
         }
     }
@@ -347,15 +278,37 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
     }
 
+    // MARK: - WKScriptMessageHandler (Main Window Glass Sidebar & Drag)
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "miniGemWindowDrag" {
+            if let event = NSApp.currentEvent {
+                window.performDrag(with: event)
+            }
+            return
+        }
+        guard message.name == "miniGemLayout", let dict = message.body as? [String: Any] else { return }
+        let width = (dict["sidebarWidth"] as? NSNumber)?.doubleValue ?? 0
+        let isDark = dict["isDark"] as? Bool ?? false
+        backdrop.updateSidebarWidth(CGFloat(width))
+        let desired: NSAppearance.Name = isDark ? .darkAqua : .aqua
+        if window.appearance?.name != desired {
+            window.appearance = NSAppearance(named: desired)
+        }
+    }
+
+    // MARK: - WKNavigationDelegate
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let image = pendingImage, navigation === captureNavigation else { return }
-        pendingImage = nil
-        captureNavigation = nil
-        operation = Task { await self.performAction("screenshot", image: image) }
+        let host = webView.url?.host
+        // If user just finished Google Sign-In and returned to gemini.google.com, refresh the overlay session too!
+        if host == home.host && lastLoadedHost == "accounts.google.com" {
+            overlay.engine.reloadSession()
+        }
+        lastLoadedHost = host
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if navigation === captureNavigation { cancel() }
         if (error as NSError).code != NSURLErrorCancelled { alert(error.localizedDescription) }
     }
 
@@ -381,8 +334,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     private func alert(_ message: String) {
-        revealVoiceChat()
-        show()
+        showMainWindow()
         let alert = NSAlert()
         alert.messageText = "miniGem"
         alert.informativeText = message
