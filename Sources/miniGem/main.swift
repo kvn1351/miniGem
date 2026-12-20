@@ -29,6 +29,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private let shortcutStore = ShortcutStore()
     private let settingsStore = SettingsStore()
     private lazy var settingsController = SettingsWindowController(store: settingsStore, shortcuts: shortcutStore)
+    private let aboutController = AboutWindowController()
     private var hotKeys: HotKeys?
     private var screenshotTask: Task<Void, Never>?
     private var lastLoadedHost: String?
@@ -244,6 +245,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             return submenu
         }
         let app = menu("miniGem")
+        app.addItem(withTitle: "About miniGem", action: #selector(showAbout), keyEquivalent: "")
+        app.addItem(NSMenuItem.separator())
         app.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",")
         app.addItem(NSMenuItem.separator())
         app.addItem(withTitle: "Hide miniGem", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -296,13 +299,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     @objc private func closeWindow() {
-        if settingsController.isVisible && NSApp.keyWindow != window && !overlay.isKeyWindow {
+        if aboutController.isKeyWindow {
+            aboutController.close()
+        } else if settingsController.isVisible && NSApp.keyWindow != window && !overlay.isKeyWindow {
             settingsController.close()
         } else if overlay.isVisible && !window.isKeyWindow {
             overlay.hide()
         } else {
             window.close()
         }
+    }
+
+    @objc private func showAbout() {
+        if overlay.isVisible {
+            overlay.hide(restorePreviousApp: false)
+        }
+        aboutController.show(relativeTo: window.isVisible ? window : nil)
     }
 
     @objc private func newChat() {
@@ -436,6 +448,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         backdrop.updateAppearance(isDark: resolvedDark)
         overlay.applyAppearance(isDark: resolvedDark)
         settingsController.applyAppearance(mode: mode)
+        aboutController.applyAppearance(mode: mode)
         settingsStore.syncThemeMode(mode)
         updateThemeButtonIcon()
         if pushToWeb {
