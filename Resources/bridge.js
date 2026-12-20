@@ -110,6 +110,10 @@
       user-select: none !important;
       -webkit-user-select: none !important;
       transition: none !important;
+      animation: none !important;
+    }
+    html.minigem-resizing body > *:not(#minigem-sidebar-resizer) {
+      pointer-events: none !important;
     }
 
     /* Soft macOS-style translucent hover states inside the glass sidebar */
@@ -172,7 +176,9 @@
     return best;
   };
 
-  const readThemeSurfaceColor = () => {
+  let cachedTheme = null;
+  const readThemeSurfaceColor = (force = false) => {
+    if (!force && cachedTheme) return cachedTheme;
     const isDark = document.body?.classList.contains('dark-theme')
       || document.documentElement.classList.contains('dark-theme')
       || document.body?.getAttribute('data-theme') === 'dark'
@@ -193,14 +199,16 @@
         probe.remove();
         if (parsed) {
           const lum = 0.299 * parsed.r + 0.587 * parsed.g + 0.114 * parsed.b;
-          return { surface: parsed, isDark: lum < 128 };
+          cachedTheme = { surface: parsed, isDark: lum < 128 };
+          return cachedTheme;
         }
       }
     }
-    return {
+    cachedTheme = {
       surface: isDark ? { r: 19, g: 19, b: 20, a: 1 } : { r: 255, g: 255, b: 255, a: 1 },
       isDark: Boolean(isDark),
     };
+    return cachedTheme;
   };
 
   let activeSidebar = null;
@@ -231,21 +239,47 @@
       if (event.button !== 0 || !activeSidebar) return;
       event.preventDefault();
       event.stopPropagation();
+
+      // Prepare custom-width tags & theme cache ONCE before dragging so mousemove causes zero reflows
+      const startW = clampSidebarWidth(activeSidebar.getBoundingClientRect().width);
+      prepareCustomSidebarWidth(activeSidebar, startW);
+      readThemeSurfaceColor(false);
+
       isResizingSidebar = true;
       resizerEl.classList.add('dragging');
       document.documentElement.classList.add('minigem-resizing');
 
-      const onMove = (e) => {
+      let pendingW = startW;
+      let dragRaf = 0;
+
+      const flushDrag = () => {
+        dragRaf = 0;
         if (!isResizingSidebar || !activeSidebar) return;
-        const nextW = clampSidebarWidth(e.clientX);
-        savedSidebarWidth = nextW;
-        applyCustomSidebarWidth(activeSidebar, nextW);
-        updateResizerPosition(nextW);
-        postSidebarLayout(nextW);
+        const w = pendingW;
+        savedSidebarWidth = w;
+        document.documentElement.style.setProperty('--minigem-sidebar-width', `${w}px`);
+        resizerEl.style.left = `${w}px`;
+        postSidebarWidthFast(w);
+      };
+
+      const onMove = (e) => {
+        if (!isResizingSidebar) return;
+        pendingW = clampSidebarWidth(e.clientX);
+        if (!dragRaf) dragRaf = requestAnimationFrame(flushDrag);
       };
 
       const onUp = () => {
         if (!isResizingSidebar) return;
+        if (dragRaf) {
+          cancelAnimationFrame(dragRaf);
+          dragRaf = 0;
+        }
+        // Commit final width cleanly
+        savedSidebarWidth = pendingW;
+        document.documentElement.style.setProperty('--minigem-sidebar-width', `${pendingW}px`);
+        resizerEl.style.left = `${pendingW}px`;
+        postSidebarWidthFast(pendingW);
+
         isResizingSidebar = false;
         resizerEl?.classList.remove('dragging');
         document.documentElement.classList.remove('minigem-resizing');
@@ -254,7 +288,7 @@
         if (savedSidebarWidth) {
           try { localStorage.setItem('minigem:sidebarWidth', String(savedSidebarWidth)); } catch (_) {}
         }
-        applyGlassSidebar();
+        requestAnimationFrame(() => applyGlassSidebar());
       };
 
       window.addEventListener('mousemove', onMove, true);
@@ -295,39 +329,49 @@
     }
   };
 
-  const applyCustomSidebarWidth = (sidebar, width) => {
+  const prepareCustomSidebarWidth = (sidebar, width) => {
     const clamped = clampSidebarWidth(width);
-    const prevRect = sidebar.getBoundingClientRect();
-    const prevW = prevRect.width;
-
-    // Tag full-width inner layout containers inside the sidebar so content stretches cleanly to match
-    if (!sidebar.hasAttribute('data-minigem-custom-width') && prevW >= 140) {
-      const children = sidebar.querySelectorAll('div, nav, aside, section, side-navigation-content, side-navigation-v2, .mat-drawer-inner-container');
-      for (const child of children) {
-        const cr = child.getBoundingClientRect();
-        if (cr.width >= prevW - 28 && cr.width <= prevW + 4 && cr.left <= prevRect.left + 20) {
-          child.setAttribute('data-minigem-sidebar-fill', '1');
+    if (!sidebar.hasAttribute('data-minigem-custom-width')) {
+      const prevRect = sidebar.getBoundingClientRect();
+      const prevW = prevRect.width;
+      if (prevW >= 140) {
+        const children = sidebar.querySelectorAll('div, nav, aside, section, side-navigation-content, side-navigation-v2, .mat-drawer-inner-container');
+        for (const child of children) {
+          const cr = child.getBoundingClientRect();
+          if (cr.width >= prevW - 28 && cr.width <= prevW + 4 && cr.left <= prevRect.left + 20) {
+            child.setAttribute('data-minigem-sidebar-fill', '1');
+          }
+        }
+        // If a sibling content container offsets itself via margin-left (e.g., mat-drawer-content), keep it synced
+        const sibling = sidebar.nextElementSibling;
+        if (sibling) {
+          const ml = parseFloat(getComputedStyle(sibling).marginLeft || '0');
+          if (Math.abs(ml - prevW) < 16 && ml >= 140) {
+            activePaneOffset = sibling;
+            sibling.setAttribute('data-minigem-pane-offset', '1');
+          }
         }
       }
-      // If a sibling content container offsets itself via margin-left (e.g., mat-drawer-content), keep it synced
-      const sibling = sidebar.nextElementSibling;
-      if (sibling) {
-        const ml = parseFloat(getComputedStyle(sibling).marginLeft || '0');
-        if (Math.abs(ml - prevW) < 16 && ml >= 140) {
-          activePaneOffset = sibling;
-          sibling.setAttribute('data-minigem-pane-offset', '1');
-        }
-      }
+      sidebar.setAttribute('data-minigem-custom-width', '1');
     }
-
     document.documentElement.style.setProperty('--minigem-sidebar-width', `${clamped}px`);
-    sidebar.setAttribute('data-minigem-custom-width', '1');
   };
 
-  const postSidebarLayout = (sidebarWidth) => {
+  const applyCustomSidebarWidth = (sidebar, width) => {
+    prepareCustomSidebarWidth(sidebar, width);
+  };
+
+  let lastFastWidth = -1;
+  const postSidebarWidthFast = (sidebarWidth) => {
+    if (sidebarWidth === lastFastWidth) return;
+    lastFastWidth = sidebarWidth;
+    window.webkit?.messageHandlers?.miniGemLayout?.postMessage({ sidebarWidth, fastResize: true });
+  };
+
+  const postSidebarLayout = (sidebarWidth, forceTheme = false) => {
     const handler = window.webkit?.messageHandlers?.miniGemLayout;
     if (!handler) return;
-    const { surface, isDark } = readThemeSurfaceColor();
+    const { surface, isDark } = readThemeSurfaceColor(forceTheme);
     const payload = {
       sidebarWidth,
       isDark,
@@ -338,6 +382,7 @@
     const key = `${payload.sidebarWidth}|${payload.isDark}|${payload.surfaceR.toFixed(3)}|${payload.surfaceG.toFixed(3)}|${payload.surfaceB.toFixed(3)}`;
     if (key !== lastReportedKey) {
       lastReportedKey = key;
+      lastFastWidth = sidebarWidth;
       handler.postMessage(payload);
     }
   };
@@ -474,6 +519,7 @@
 
     // Observe only theme attribute changes on <html> and <body> (never subtree chat scroll mutations)
     const themeMo = new MutationObserver(() => {
+      cachedTheme = null;
       lastReportedKey = '';
       scheduleLayout();
     });
@@ -483,6 +529,7 @@
 
     window.addEventListener('resize', scheduleLayout, { passive: true });
     window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener('change', () => {
+      cachedTheme = null;
       lastReportedKey = '';
       scheduleLayout();
     });
@@ -604,6 +651,7 @@
     // Reset cached sidebar surface colors so light/dark swap re-evaluates cleanly
     document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
     document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
+    cachedTheme = null;
     lastReportedKey = '';
     requestAnimationFrame(() => {
       applyGlassSidebar();

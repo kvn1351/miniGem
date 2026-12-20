@@ -70,6 +70,13 @@ final class MainWindowBackdropView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    func updateSidebarWidthFast(_ width: CGFloat) {
+        let clamped = max(0, width)
+        guard abs(clamped - sidebarWidth) > 0.5 else { return }
+        sidebarWidth = clamped
+        layout()
+    }
+
     func updateLayout(sidebarWidth width: CGFloat, surfaceColor: NSColor?, isDark: Bool) {
         if let surfaceColor {
             mainPaneBackground.layer?.backgroundColor = surfaceColor.cgColor

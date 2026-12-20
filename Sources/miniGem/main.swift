@@ -387,8 +387,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
         guard message.name == "miniGemLayout", let dict = message.body as? [String: Any] else { return }
         let width = (dict["sidebarWidth"] as? NSNumber)?.doubleValue ?? 0
-        let reportedDark = dict["isDark"] as? Bool ?? false
         lastSidebarWidth = CGFloat(width)
+        if dict["fastResize"] as? Bool == true {
+            backdrop.updateSidebarWidthFast(lastSidebarWidth)
+            return
+        }
+        let reportedDark = dict["isDark"] as? Bool ?? false
 
         let effectiveDark = hasExplicitThemeOverride ? isDarkMode : reportedDark
         let surfaceColor: NSColor?
