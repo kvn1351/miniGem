@@ -386,23 +386,57 @@
     }
     attaching = true;
     try {
-      const input = await wait(() => editor() && imageInput(), 15000);
-      if (!input) return 'Gemini’s image uploader is unavailable.';
+      const box = await wait(editor, 15000);
+      if (!box) return 'Gemini composer is unavailable.';
       if (signInControl()) return 'sign-in-required';
+
       const existing = new Set(previews());
       const raw = atob(value.base64);
       const bytes = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      const file = new File([bytes], value.name, { type: value.mimeType });
       const data = new DataTransfer();
-      data.items.add(new File([bytes], value.name, { type: value.mimeType }));
-      input.files = data.files;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
+      data.items.add(file);
+
+      const input = imageInput();
+      if (input) {
+        input.files = data.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        // Fallback for Gemini UI layouts that lazy-mount <input type="file">:
+        // dispatch a native paste/drop event directly onto the composer editor.
+        box.focus();
+        let pasted = false;
+        try {
+          const pasteEvent = new ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: data,
+          });
+          box.dispatchEvent(pasteEvent);
+          pasted = true;
+        } catch (_) {}
+        if (!pasted) {
+          const dropEvent = new DragEvent('drop', {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: data,
+          });
+          box.dispatchEvent(dropEvent);
+        }
+      }
       pushState(true);
 
       const done = await wait(() => {
         const preview = previews().find(node => !existing.has(node));
-        const content = preview?.querySelector('.gem-attachment-content');
-        return content && !content.classList.contains('loading') ? true : null;
+        if (preview) {
+          const content = preview.querySelector('.gem-attachment-content');
+          if (!content || !content.classList.contains('loading')) return true;
+        }
+        // Fallback for alternate preview markup in newer Gemini UI
+        const altPreview = document.querySelector('input-area-v2 img[src^="blob:"], input-area-v2 img[src^="data:"], .input-area-container img[src^="blob:"]');
+        if (altPreview && existing.size === 0) return true;
+        return null;
       }, 30000);
       pushState(true);
       if (done) return '';

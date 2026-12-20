@@ -1,5 +1,52 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+final class ImageDropContainerView: NSView {
+    var onDragStateChanged: ((Bool) -> Void)?
+    var onImageDropped: ((ComposerImage) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([
+            .fileURL,
+            .png,
+            .tiff,
+            NSPasteboard.PasteboardType("public.jpeg"),
+            NSPasteboard.PasteboardType("public.heic"),
+            NSPasteboard.PasteboardType("public.image"),
+            NSPasteboard.PasteboardType("org.webmproject.webp"),
+            NSPasteboard.PasteboardType("com.compuserve.gif"),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let canAccept = ComposerImage.canReadImage(from: sender.draggingPasteboard)
+        onDragStateChanged?(canAccept)
+        return canAccept ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        ComposerImage.canReadImage(from: sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDragStateChanged?(false)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        onDragStateChanged?(false)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onDragStateChanged?(false)
+        guard let image = ComposerImage.fromPasteboard(sender.draggingPasteboard) else { return false }
+        onImageDropped?(image)
+        return true
+    }
+}
 
 final class FloatingAssistantPanel: NSPanel {
     var onEscape: (() -> Void)?
@@ -73,6 +120,7 @@ final class QuickOverlayController: ObservableObject {
 
     @Published var draftText = ""
     @Published var isDarkMode = true
+    @Published var isDraggingImage = false
     @Published private var focusTrigger = 0
     @Published private var composerID = UUID()
 
@@ -131,10 +179,20 @@ final class QuickOverlayController: ObservableObject {
 
         let rootView = QuickOverlayHostView(controller: self)
         let host = NSHostingView(rootView: rootView)
+        let initialBounds = NSRect(x: 0, y: 0, width: panelWidth, height: currentHeight)
         host.translatesAutoresizingMaskIntoConstraints = true
         host.autoresizingMask = [.width, .height]
-        let initialBounds = NSRect(x: 0, y: 0, width: panelWidth, height: currentHeight)
         host.frame = initialBounds
+
+        let dropContainer = ImageDropContainerView(frame: initialBounds)
+        dropContainer.autoresizingMask = [.width, .height]
+        dropContainer.addSubview(host)
+        dropContainer.onDragStateChanged = { [weak self] active in
+            self?.isDraggingImage = active
+        }
+        dropContainer.onImageDropped = { [weak self] image in
+            self?.attachImage(image)
+        }
 
         // Use NSGlassEffectView directly as the NSPanel's root contentView on macOS 26+
         // so Liquid Glass provides native refraction, rim, and shadow with zero outer window-border artifact.
@@ -143,7 +201,7 @@ final class QuickOverlayController: ObservableObject {
             let glass = NSGlassEffectView(frame: initialBounds)
             glass.style = .regular
             glass.cornerRadius = 26
-            glass.contentView = host
+            glass.contentView = dropContainer
             panel.contentView = glass
         } else {
             panel.hasShadow = true
@@ -154,12 +212,37 @@ final class QuickOverlayController: ObservableObject {
             vfx.wantsLayer = true
             vfx.layer?.cornerRadius = 26
             vfx.layer?.masksToBounds = true
-            vfx.addSubview(host)
+            vfx.addSubview(dropContainer)
             panel.contentView = vfx
         }
     }
 
     var isVisible: Bool { panel.isVisible }
+    var isKeyWindow: Bool { panel.isKeyWindow }
+
+    func attachImage(_ image: ComposerImage) {
+        engine.attachImage(image)
+        focusTrigger += 1
+    }
+
+    func pickImageFromDisk() {
+        let openPanel = NSOpenPanel()
+        openPanel.canChooseFiles = true
+        openPanel.canChooseDirectories = false
+        openPanel.allowsMultipleSelection = false
+        openPanel.allowedContentTypes = [.image]
+        openPanel.prompt = "Attach"
+        openPanel.level = .floating
+        openPanel.begin { [weak self] response in
+            Task { @MainActor in
+                guard let self else { return }
+                if response == .OK, let url = openPanel.url, let image = ComposerImage.fromFileURL(url) {
+                    self.attachImage(image)
+                }
+                self.panel.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
 
     func applyAppearance(isDark: Bool) {
         isDarkMode = isDark
@@ -321,10 +404,12 @@ private struct QuickOverlayHostView: View {
             focusTrigger: controller.currentFocusTrigger,
             composerID: controller.currentComposerID,
             isDarkMode: controller.isDarkMode,
+            isDraggingImage: controller.isDraggingImage,
             onSubmit: { controller.submit() },
             onNewChat: { controller.startNewChat() },
             onOpenInMain: { controller.openCurrentThreadInMain() },
             onToggleTheme: { controller.onToggleTheme?() },
+            onPickImage: { controller.pickImageFromDisk() },
             onSignIn: { controller.requestSignIn() },
             onClose: { controller.hide() },
             onHeightChange: { controller.updateHeight($0) }

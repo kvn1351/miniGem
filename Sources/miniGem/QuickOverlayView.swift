@@ -23,10 +23,12 @@ struct QuickOverlayView: View {
     let focusTrigger: Int
     let composerID: UUID
     let isDarkMode: Bool
+    let isDraggingImage: Bool
     let onSubmit: () -> Void
     let onNewChat: () -> Void
     let onOpenInMain: () -> Void
     let onToggleTheme: () -> Void
+    let onPickImage: () -> Void
     let onSignIn: () -> Void
     let onClose: () -> Void
     let onHeightChange: (CGFloat) -> Void
@@ -91,7 +93,35 @@ struct QuickOverlayView: View {
                 audioLevel: speech.audioLevel,
                 cornerRadius: 26
             )
+
+            // Drag-and-drop image target overlay
+            if isDraggingImage {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12))
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .strokeBorder(
+                            Color.accentColor.opacity(0.85),
+                            style: StrokeStyle(lineWidth: 2, dash: [7, 5])
+                        )
+                        .padding(4)
+                    HStack(spacing: 8) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("Drop image to attach")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.8))
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
         }
+        .animation(.easeOut(duration: 0.15), value: isDraggingImage)
         .onAppear {
             onHeightChange(targetHeight)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -412,6 +442,20 @@ struct QuickOverlayView: View {
                     onSubmit()
                 }
             }
+
+            // Attach Image Button
+            Button(action: onPickImage) {
+                ZStack {
+                    Circle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.82))
+                }
+            }
+            .buttonStyle(.plain)
+            .help("Attach image (or paste ⌘V / drag & drop)")
 
             // Mic Button (optional voice input with Siri glow)
             Button {
