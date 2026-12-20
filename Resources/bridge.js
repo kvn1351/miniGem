@@ -241,12 +241,12 @@
 
     /* Compact macOS-scale typography for the sidebar footer profile name & plan label */
     [data-minigem-profile-name="1"] {
-      font-size: 12px !important;
-      line-height: 15px !important;
+      font-size: 13.5px !important;
+      line-height: 17px !important;
     }
     [data-minigem-profile-sub="1"] {
-      font-size: 10.5px !important;
-      line-height: 13px !important;
+      font-size: 11.5px !important;
+      line-height: 14px !important;
     }
 
     /* Fix stray top-left bullet dot: ensure ul li establishes the positioning context for gemini-refined's ::before bullet */
