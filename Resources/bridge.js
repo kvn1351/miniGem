@@ -47,9 +47,11 @@
       box-shadow: none !important;
     }
 
-    /* Clear macOS red/yellow/green traffic-light buttons cleanly above the Gemini logo */
+    /* Clear macOS traffic lights + theme button cleanly above the Gemini sidebar header */
     [data-minigem-sidebar="1"] {
-      padding-top: 36px !important;
+      margin-top: 38px !important;
+      height: calc(100% - 38px) !important;
+      max-height: calc(100vh - 38px) !important;
       box-sizing: border-box !important;
       border-right-color: transparent !important;
     }
@@ -97,7 +99,7 @@
       for (const el of stack) {
         if (el === document.documentElement || el === document.body) continue;
         const r = el.getBoundingClientRect();
-        if (r.left <= 4 && r.top <= 16 && r.height >= vh * 0.75 && r.width >= 52 && r.width <= Math.min(440, vw * 0.45)) {
+        if (r.left <= 4 && r.top <= 56 && r.height >= vh * 0.65 && r.width >= 52 && r.width <= Math.min(440, vw * 0.45)) {
           hitCounts.set(el, (hitCounts.get(el) || 0) + 1);
         }
       }
@@ -266,6 +268,66 @@
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observeLayout, { once: true });
   else observeLayout();
+
+  // --- Authenticated Image Fallback (fixes WebKit ITP blocking cross-site Google image cookies) ---
+  const pendingProxyImages = new Map();
+  let proxyImageSeq = 0;
+
+  const isGoogleImageURL = (raw) => {
+    try {
+      const u = new URL(raw, location.href);
+      if (u.protocol !== 'https:') return false;
+      const h = u.hostname.toLowerCase();
+      return h.endsWith('.googleusercontent.com') || h.endsWith('.usercontent.google.com')
+        || h.endsWith('.google.com') || h.endsWith('.gstatic.com');
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const requestImageProxy = (img) => {
+    if (!img || img.tagName !== 'IMG') return;
+    const src = img.currentSrc || img.getAttribute('src') || '';
+    if (!src || src.startsWith('blob:') || src.startsWith('data:')) return;
+    if (!isGoogleImageURL(src)) return;
+    if (img.dataset.minigemProxiedSrc === src) return;
+    const handler = window.webkit?.messageHandlers?.miniGemProxyImage;
+    if (!handler) return;
+    img.dataset.minigemProxiedSrc = src;
+    const id = `mgimg-${++proxyImageSeq}`;
+    pendingProxyImages.set(id, img);
+    handler.postMessage({ id, url: src });
+  };
+
+  globalThis.miniGemResolveImage = (id, mime, base64) => {
+    const img = pendingProxyImages.get(id);
+    pendingProxyImages.delete(id);
+    if (!img || !base64) return;
+    try {
+      const raw = atob(base64);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime || 'image/png' }));
+      img.removeAttribute('srcset');
+      img.src = blobUrl;
+    } catch (_) {}
+  };
+
+  document.addEventListener('error', (event) => {
+    const target = event.target;
+    if (target && target.tagName === 'IMG') {
+      requestImageProxy(target);
+    }
+  }, true);
+
+  const scanBrokenImages = () => {
+    document.querySelectorAll('img').forEach((img) => {
+      if (img.complete && img.naturalWidth === 0) {
+        requestImageProxy(img);
+      }
+    });
+  };
+  setInterval(scanBrokenImages, 900);
 
   // Allow dragging the native macOS window from empty top-bar whitespace
   document.addEventListener('mousedown', (event) => {

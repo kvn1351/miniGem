@@ -28,6 +28,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         )
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        config.applicationNameForUserAgent = "Version/18.4 Safari/605.1.15"
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
     }
@@ -41,6 +42,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
         controller.add(self, contentWorld: world, name: "miniGemLayout")
         controller.add(self, contentWorld: world, name: "miniGemWindowDrag")
+        controller.add(self, contentWorld: world, name: "miniGemProxyImage")
 
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -364,12 +366,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
     }
 
-    // MARK: - WKScriptMessageHandler (Main Window Glass Sidebar & Drag)
+    // MARK: - WKScriptMessageHandler (Main Window Glass Sidebar, Drag & Image Proxy)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "miniGemWindowDrag" {
             if let event = NSApp.currentEvent {
                 window.performDrag(with: event)
+            }
+            return
+        }
+        if message.name == "miniGemProxyImage",
+           let dict = message.body as? [String: Any],
+           let id = dict["id"] as? String,
+           let urlString = dict["url"] as? String,
+           let url = URL(string: urlString) {
+            Task { [weak self] in
+                await self?.fetchAndResolveImage(id: id, url: url)
             }
             return
         }
@@ -493,12 +505,121 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         panel.beginSheetModal(for: window) { response in completionHandler(response == .OK ? panel.urls : nil) }
     }
 
+    private func isAllowedImageHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        return h == "googleusercontent.com"
+            || h.hasSuffix(".googleusercontent.com")
+            || h == "google.com"
+            || h.hasSuffix(".google.com")
+            || h.hasSuffix(".gstatic.com")
+    }
+
+    private func fetchAndResolveImage(id: String, url: URL) async {
+        guard url.scheme?.lowercased() == "https", let host = url.host, isAllowedImageHost(host) else { return }
+        let cookies = await web.configuration.websiteDataStore.httpCookieStore.allCookies()
+        let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15"
+        let delegate = GoogleImageRedirectDelegate(cookies: cookies, userAgent: ua)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = true
+        config.httpCookieAcceptPolicy = .always
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        var request = URLRequest(url: url)
+        let matching = GoogleImageRedirectDelegate.matchingCookies(for: url, from: cookies)
+        for (k, v) in HTTPCookie.requestHeaderFields(with: matching) {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        request.setValue(ua, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://gemini.google.com/", forHTTPHeaderField: "Referer")
+        request.setValue("image/avif,image/webp,image/png,image/jpeg,image/gif,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
+                return
+            }
+            let mime = Self.detectImageMimeType(data: data, headerMime: http.mimeType)
+            guard let mime else { return }
+            _ = try? await web.callAsyncJavaScript(
+                "globalThis.miniGemResolveImage?.(id, mime, base64)",
+                arguments: ["id": id, "mime": mime, "base64": data.base64EncodedString()],
+                in: nil,
+                contentWorld: world
+            )
+        } catch {
+            // Silently ignore failed image proxy retries
+        }
+    }
+
+    private static func detectImageMimeType(data: Data, headerMime: String?) -> String? {
+        if let header = headerMime?.lowercased(), header.hasPrefix("image/") {
+            return header
+        }
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.count >= 4, bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 { return "image/png" }
+        if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF { return "image/jpeg" }
+        if bytes.count >= 4, bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38 { return "image/gif" }
+        if bytes.count >= 12, bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 { return "image/webp" }
+        return nil
+    }
+
     private func alert(_ message: String) {
         showMainWindow()
         let alert = NSAlert()
         alert.messageText = "miniGem"
         alert.informativeText = message
         alert.beginSheetModal(for: window)
+    }
+}
+
+private final class GoogleImageRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let cookies: [HTTPCookie]
+    private let userAgent: String
+
+    init(cookies: [HTTPCookie], userAgent: String) {
+        self.cookies = cookies
+        self.userAgent = userAgent
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var next = request
+        if let url = next.url {
+            let matching = Self.matchingCookies(for: url, from: cookies)
+            for (k, v) in HTTPCookie.requestHeaderFields(with: matching) {
+                next.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+        next.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        completionHandler(next)
+    }
+
+    static func matchingCookies(for url: URL, from all: [HTTPCookie]) -> [HTTPCookie] {
+        guard let host = url.host?.lowercased() else { return [] }
+        let path = url.path.isEmpty ? "/" : url.path
+        let isHTTPS = url.scheme?.lowercased() == "https"
+        let now = Date()
+        return all.filter { cookie in
+            if let exp = cookie.expiresDate, exp < now { return false }
+            if cookie.isSecure && !isHTTPS { return false }
+            let domain = cookie.domain.lowercased()
+            let domainMatch: Bool
+            if domain.hasPrefix(".") {
+                let bare = String(domain.dropFirst())
+                domainMatch = host == bare || host.hasSuffix(domain)
+            } else {
+                domainMatch = host == domain
+            }
+            guard domainMatch else { return false }
+            return path.hasPrefix(cookie.path)
+        }
     }
 }
 

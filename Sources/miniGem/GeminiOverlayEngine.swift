@@ -47,6 +47,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        config.applicationNameForUserAgent = "Version/18.4 Safari/605.1.15"
         config.mediaTypesRequiringUserActionForPlayback = .all
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 800), configuration: config)
 
