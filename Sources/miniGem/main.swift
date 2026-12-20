@@ -135,10 +135,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         makeMenu()
         hotKeys = HotKeys { [weak self] id in
             Task { @MainActor in
-                if id == 1 {
+                switch id {
+                case 1:
                     self?.toggleQuickOverlay()
-                } else {
+                case 2:
                     self?.screenshotToOverlay()
+                case 3:
+                    self?.screenshotActiveAppToOverlay()
+                default:
+                    break
                 }
             }
         }
@@ -176,6 +181,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         chat.addItem(withTitle: "New Chat", action: #selector(newChat), keyEquivalent: "n")
         chat.addItem(withTitle: "Quick Assistant Overlay", action: #selector(toggleQuickOverlay), keyEquivalent: " ").keyEquivalentModifierMask = .option
         chat.addItem(withTitle: "Screenshot to Quick Overlay", action: #selector(screenshotToOverlay), keyEquivalent: "2").keyEquivalentModifierMask = [.command, .shift]
+        chat.addItem(withTitle: "Screenshot Active App to Quick Overlay", action: #selector(screenshotActiveAppToOverlay), keyEquivalent: "3").keyEquivalentModifierMask = [.command, .shift]
         chat.addItem(NSMenuItem.separator())
         chat.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r")
         chat.addItem(withTitle: "Close Window", action: #selector(closeWindow), keyEquivalent: "w")
@@ -329,14 +335,83 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
     }
 
+    @objc private func screenshotActiveAppToOverlay() {
+        screenshotTask?.cancel()
+        screenshotTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard CGPreflightScreenCaptureAccess() else {
+                    self.showCapturePermission()
+                    return
+                }
+
+                // Determine the active application before modifying overlay visibility/focus
+                let frontApp = NSWorkspace.shared.frontmostApplication
+                let targetApp: NSRunningApplication?
+                if frontApp == NSRunningApplication.current {
+                    if self.overlay.isVisible && !self.window.isKeyWindow,
+                       let prev = self.overlay.previousApplication,
+                       !prev.isTerminated {
+                        targetApp = prev
+                    } else {
+                        targetApp = NSRunningApplication.current
+                    }
+                } else {
+                    targetApp = frontApp
+                }
+
+                guard let app = targetApp else {
+                    throw UserError("No active application found to capture.")
+                }
+
+                let appName = app.localizedName ?? "App"
+                let windowID: CGWindowID
+                if app == NSRunningApplication.current && self.window.isVisible && self.window.windowNumber > 0 {
+                    windowID = CGWindowID(self.window.windowNumber)
+                } else if let found = findActiveWindow(
+                    for: app.processIdentifier,
+                    excluding: self.overlay.internalWindowNumbers
+                ) {
+                    windowID = found
+                } else {
+                    throw UserError("No open window found for \(appName).")
+                }
+
+                let data = try await captureWindow(windowID: windowID)
+                try Task.checkCancellation()
+
+                let safeBase = appName
+                    .replacingOccurrences(of: "/", with: "-")
+                    .replacingOccurrences(of: ":", with: "-")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let filename = safeBase.isEmpty ? "Screenshot.png" : "\(safeBase).png"
+                let image = ComposerImage.screenshot(data, name: filename)
+
+                if self.overlay.isVisible && self.overlay.isKeyWindow && self.overlay.hasActiveDraftOrThread {
+                    self.overlay.attachImage(image)
+                } else {
+                    self.overlay.showNewChatWithScreenshot(image)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !CGPreflightScreenCaptureAccess() {
+                    self.showCapturePermission()
+                } else {
+                    self.alert(error.localizedDescription)
+                }
+            }
+        }
+    }
+
     private func showCapturePermission() {
         showMainWindow()
         let sheet = NSAlert()
         sheet.messageText = "Allow screenshots in miniGem"
         sheet.informativeText = """
-        macOS requires Screen Recording access to capture a selected area into the quick assistant overlay.
+        macOS requires Screen Recording access to capture screenshots into the quick assistant overlay.
 
-        Turn on miniGem under Screen & System Audio Recording. If it’s missing, click + and select miniGem.app. Reopen miniGem if prompted, then press ⇧⌘2 again.
+        Turn on miniGem under Screen & System Audio Recording. If it’s missing, click + and select miniGem.app. Reopen miniGem if prompted, then press ⇧⌘2 or ⇧⌘3 again.
         """
         sheet.addButton(withTitle: "Open System Settings")
         sheet.addButton(withTitle: "Cancel")

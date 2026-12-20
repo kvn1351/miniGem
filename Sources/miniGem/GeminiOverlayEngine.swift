@@ -101,6 +101,10 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         return conversationURL
     }
 
+    var hostWindowNumber: Int {
+        hostWindow.windowNumber
+    }
+
     func warmUpIfNeeded() {
         guard !hasLoadedOnce else { return }
         hasLoadedOnce = true

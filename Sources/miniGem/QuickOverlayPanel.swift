@@ -246,6 +246,11 @@ final class QuickOverlayController: ObservableObject {
 
     var isVisible: Bool { panel.isVisible }
     var isKeyWindow: Bool { panel.isKeyWindow }
+    var previousApplication: NSRunningApplication? { previousApp }
+    var internalWindowNumbers: Set<Int> { [panel.windowNumber, engine.hostWindowNumber] }
+    var hasActiveDraftOrThread: Bool {
+        !engine.messages.isEmpty || !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     func attachImage(_ image: ComposerImage) {
         engine.attachImage(image)

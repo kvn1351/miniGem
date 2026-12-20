@@ -6,8 +6,8 @@ struct ComposerImage {
     let name: String
     let mimeType: String
 
-    static func screenshot(_ data: Data) -> Self {
-        Self(data: data, name: "Screenshot.png", mimeType: "image/png")
+    static func screenshot(_ data: Data, name: String = "Screenshot.png") -> Self {
+        Self(data: data, name: name, mimeType: "image/png")
     }
 
     @MainActor static func fromClipboard(_ clipboard: NSPasteboard) -> Self? {
