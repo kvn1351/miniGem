@@ -27,6 +27,11 @@
   const sidebarStyle = document.createElement('style');
   sidebarStyle.id = 'minigem-macos-glass-sidebar';
   sidebarStyle.textContent = `
+    /* Prevent accidental horizontal page swipe/rubber-banding of the whole UI */
+    html, body {
+      overscroll-behavior-x: none !important;
+    }
+
     /* Transparent shell & sidebar ONLY while glass mode is active (main pane paints its own opaque surface in CSS) */
     html.minigem-glass-active,
     html.minigem-glass-active body,

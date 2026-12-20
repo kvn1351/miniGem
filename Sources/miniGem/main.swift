@@ -100,7 +100,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
         web.navigationDelegate = self
         web.uiDelegate = self
-        web.allowsBackForwardNavigationGestures = true
+        web.allowsBackForwardNavigationGestures = false
         web.isInspectable = true
         // Transparent WebView + underPageBackgroundColor lets native macOS translucent glass shine through Gemini's sidebar
         web.setValue(false, forKey: "drawsBackground")
