@@ -44,6 +44,37 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         let source = script("bridge").replacingOccurrences(of: "// GEMINI_REFINED", with: script("content"))
         let controller = web.configuration.userContentController
         controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
+
+        // Offset top-left header bar inside full-screen cross-origin image/file preview iframes below macOS traffic lights
+        let subframeLightboxOffset = """
+        (() => {
+          if (window === window.top) return;
+          const shiftHeader = () => {
+            if (window.innerWidth < 400 || window.innerHeight < 300) return;
+            if (document.querySelector('[data-minigem-sub-header="1"]')) return;
+            for (const btn of document.querySelectorAll('button, [role="button"]')) {
+              const r = btn.getBoundingClientRect();
+              if (r.width >= 14 && r.height >= 14 && r.top >= 0 && r.top < 54 && r.left >= 0 && r.left < 120) {
+                let hdr = btn;
+                let cur = btn.parentElement;
+                while (cur && cur !== document.body && cur !== document.documentElement) {
+                  const cr = cur.getBoundingClientRect();
+                  if (cr.height <= 110 && cr.top < 56) hdr = cur; else break;
+                  cur = cur.parentElement;
+                }
+                hdr.setAttribute('data-minigem-sub-header', '1');
+                hdr.style.setProperty('transform', 'translateY(34px)', 'important');
+                return;
+              }
+            }
+          };
+          shiftHeader();
+          new MutationObserver(shiftHeader).observe(document.documentElement, { childList: true, subtree: true });
+          setTimeout(shiftHeader, 200);
+          setTimeout(shiftHeader, 600);
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: subframeLightboxOffset, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: world))
         controller.add(self, contentWorld: world, name: "miniGemLayout")
         controller.add(self, contentWorld: world, name: "miniGemWindowDrag")
         controller.add(self, contentWorld: world, name: "miniGemProxyImage")

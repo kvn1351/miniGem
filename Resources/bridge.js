@@ -919,53 +919,79 @@
     }
 
     // Offset any full-screen image/file preview lightbox header colliding with the top-left macOS traffic lights.
-    // Checks both geometry probes across y=18..46 and any non-sidebar top-left back/close button.
+    // Handles light DOM, Shadow DOM, non-button clickable icons, and full-screen preview iframes.
     const isExcludedTopLeft = (el) => Boolean(
       el.closest?.('[data-minigem-sidebar="1"], [data-minigem-logo="1"], [data-minigem-lightbox-header="1"], top-bar-actions, bard-mode-switcher')
     );
 
-    let collidingBtn = null;
+    const deepElementsAt = (px, py) => {
+      const out = [];
+      const walk = (root) => {
+        if (!root?.elementsFromPoint) return;
+        for (const el of root.elementsFromPoint(px, py)) {
+          if (out.includes(el)) continue;
+          out.push(el);
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      };
+      walk(document);
+      return out;
+    };
+
+    let collidingTarget = null;
     const probePoints = [
       [36, 36], [48, 36], [64, 36], [88, 36],
-      [36, 26], [48, 26], [64, 26], [88, 26],
+      [36, 28], [48, 28], [64, 28], [88, 28],
       [44, 44], [88, 44],
     ];
     for (const [px, py] of probePoints) {
-      for (const el of document.elementsFromPoint(px, py)) {
+      for (const el of deepElementsAt(px, py)) {
         if (el === document.documentElement || el === document.body) continue;
         if (isExcludedTopLeft(el)) continue;
-        const btn = el.closest?.('button, [role="button"], gem-icon-button');
-        if (btn && !isExcludedTopLeft(btn)) {
-          const br = btn.getBoundingClientRect();
-          if (br.width >= 16 && br.height >= 16 && br.top < 52 && br.left < 140) {
-            collidingBtn = btn;
+
+        // If a full-screen iframe covers the window (e.g., Google preview iframe), clear the traffic-light bar
+        if (el.tagName === 'IFRAME') {
+          const ir = el.getBoundingClientRect();
+          if (ir.width >= window.innerWidth * 0.75 && ir.height >= window.innerHeight * 0.75 && ir.top <= 12) {
+            try {
+              const idoc = el.contentDocument;
+              if (idoc?.body) {
+                const ibtn = idoc.querySelector('button, [role="button"]');
+                if (ibtn) {
+                  let hdr = ibtn;
+                  let p = ibtn.parentElement;
+                  while (p && p !== idoc.body && p.getBoundingClientRect().height <= 110 && p.getBoundingClientRect().top < 56) {
+                    hdr = p;
+                    p = p.parentElement;
+                  }
+                  hdr.style.setProperty('transform', 'translateY(34px)', 'important');
+                  collidingTarget = hdr;
+                  break;
+                }
+              }
+            } catch (_) {
+              // Cross-origin iframe is handled by the subframe script in main.swift
+            }
+          }
+          continue;
+        }
+
+        const clickable = el.closest?.('button, [role="button"], gem-icon-button')
+          || ((el.tagName === 'MAT-ICON' || el.tagName === 'SVG' || getComputedStyle(el).cursor === 'pointer') ? el : null);
+        if (clickable && !isExcludedTopLeft(clickable)) {
+          const br = clickable.getBoundingClientRect();
+          if (br.width >= 12 && br.height >= 12 && br.width <= 120 && br.height <= 90 && br.top >= 0 && br.top < 54 && br.left >= 0 && br.left < 140) {
+            collidingTarget = clickable;
             break;
           }
         }
       }
-      if (collidingBtn) break;
+      if (collidingTarget) break;
     }
 
-    // Fallback: direct scan for visible top-left back/close buttons when a full-screen lightbox covers the viewport
-    if (!collidingBtn) {
-      for (const btn of document.querySelectorAll('button, [role="button"], gem-icon-button')) {
-        if (isExcludedTopLeft(btn)) continue;
-        const br = btn.getBoundingClientRect();
-        if (br.width < 16 || br.height < 16 || br.top < 0 || br.top >= 52 || br.left < 0 || br.left >= 120) continue;
-        const aria = (btn.getAttribute('aria-label') || btn.getAttribute('mattooltip') || '').toLowerCase();
-        const iconText = (btn.querySelector('mat-icon')?.textContent || '').trim().toLowerCase();
-        const isBackOrClose = /back|close|dismiss|exit/.test(aria)
-          || iconText === 'arrow_back' || iconText === 'close' || iconText === 'west';
-        if (isBackOrClose) {
-          collidingBtn = btn;
-          break;
-        }
-      }
-    }
-
-    if (collidingBtn) {
-      let header = collidingBtn;
-      let cur = collidingBtn.parentElement;
+    if (collidingTarget && !collidingTarget.hasAttribute('data-minigem-lightbox-header')) {
+      let header = collidingTarget;
+      let cur = collidingTarget.parentElement;
       while (cur && cur !== document.body && cur !== document.documentElement) {
         const cr = cur.getBoundingClientRect();
         if (cr.height <= 110 && cr.top < 56) {
@@ -976,6 +1002,8 @@
         cur = cur.parentElement;
       }
       header.setAttribute('data-minigem-lightbox-header', '1');
+      // Inline !important ensures Shadow DOM headers shift cleanly too
+      header.style.setProperty('transform', 'translateY(34px)', 'important');
     }
 
     if (!glassMenusAllowed()) {
