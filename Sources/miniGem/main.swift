@@ -4,7 +4,18 @@ import WebKit
 
 final class MainAppWindow: NSWindow {
     var suppressMain = false
+    var matchesToggleThemeEvent: ((NSEvent) -> Bool)?
+    var onToggleThemeShortcut: (() -> Void)?
+
     override var canBecomeMain: Bool { !suppressMain && super.canBecomeMain }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, matchesToggleThemeEvent?(event) == true {
+            onToggleThemeShortcut?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 @MainActor
@@ -22,7 +33,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private var screenshotTask: Task<Void, Never>?
     private var lastLoadedHost: String?
     private var themeButton: NSButton?
-    private var themeMenuItem: NSMenuItem?
     private var overlayMenuItem: NSMenuItem?
     private var screenshotAreaMenuItem: NSMenuItem?
     private var screenshotActiveAppMenuItem: NSMenuItem?
@@ -148,6 +158,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             guard let self, let combo = self.shortcutStore.combo(for: .toggleTheme) else { return false }
             return KeyCombo(event: event) == combo
         }
+        window.matchesToggleThemeEvent = { [weak self] event in
+            guard let self, let combo = self.shortcutStore.combo(for: .toggleTheme) else { return false }
+            return KeyCombo(event: event) == combo
+        }
+        window.onToggleThemeShortcut = { [weak self] in
+            self?.toggleTheme()
+        }
         overlay.onWillActivateOverlayOnly = { [weak self] in
             guard let self else { return }
             self.window.suppressMain = true
@@ -228,9 +245,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
         let app = menu("miniGem")
         app.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",")
-        let themeItem = app.addItem(withTitle: isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode", action: #selector(toggleTheme), keyEquivalent: "l")
-        themeItem.keyEquivalentModifierMask = [.command, .shift]
-        themeMenuItem = themeItem
         app.addItem(NSMenuItem.separator())
         app.addItem(withTitle: "Hide miniGem", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit miniGem", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -321,7 +335,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         apply(shortcutStore.combo(for: .toggleOverlay), to: overlayMenuItem)
         apply(shortcutStore.combo(for: .screenshotArea), to: screenshotAreaMenuItem)
         apply(shortcutStore.combo(for: .screenshotActiveApp), to: screenshotActiveAppMenuItem)
-        apply(shortcutStore.combo(for: .toggleTheme), to: themeMenuItem)
         updateThemeButtonIcon()
     }
 
@@ -392,7 +405,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         let themeShortcut = shortcutStore.combo(for: .toggleTheme)?.displayString
         let suffix = themeShortcut.map { " (\($0))" } ?? ""
         themeButton?.toolTip = (isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode") + suffix
-        themeMenuItem?.title = isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"
     }
 
     private static func systemIsDark() -> Bool {
