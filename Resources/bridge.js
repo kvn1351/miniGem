@@ -523,15 +523,25 @@
             && [...parent.querySelectorAll('button, gem-icon-button, [role="button"]')]
               .some(b => b !== child && !child.contains(b));
           if (hasSiblingActionBtn) {
+            const parentLeft = Math.round(pr.left - prevRect.left);
             parent.removeAttribute('data-minigem-sidebar-inset');
             parent.removeAttribute('data-minigem-sidebar-fill');
-            parent.setAttribute('data-minigem-sidebar-row', '1');
+            parent.removeAttribute('data-minigem-sidebar-row');
+            // Full-bleed header rows (e.g., "All  ▽") already have internal horizontal padding; only inset pills get W - 24px
+            if (parentLeft <= 4) {
+              parent.setAttribute('data-minigem-sidebar-fill', '1');
+            } else {
+              parent.setAttribute('data-minigem-sidebar-row', '1');
+            }
             continue;
           }
         }
         // Skip if an ancestor row container is already constrained
         if (child.parentElement?.closest?.('[data-minigem-sidebar-row="1"]')) continue;
-        child.setAttribute('data-minigem-sidebar-row', '1');
+        const childLeft = Math.round(cr.left - prevRect.left);
+        if (childLeft > 4) {
+          child.setAttribute('data-minigem-sidebar-row', '1');
+        }
         continue;
       }
 
