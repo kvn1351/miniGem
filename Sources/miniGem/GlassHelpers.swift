@@ -49,12 +49,12 @@ final class MainWindowBackdropView: NSView {
         wantsLayer = true
 
         if #available(macOS 26.0, *) {
-            // True macOS Liquid Glass (.clear style with subtle readability tint) so wallpaper
-            // shines vividly through Gemini's transparent sidebar while the main pane paints opaque CSS.
+            // Regular macOS Liquid Glass: creamy frosted blur that softens background windows
+            // while remaining visibly more translucent than standard .sidebar vibrancy.
             let glass = NSGlassEffectView(frame: bounds)
-            glass.style = .clear
+            glass.style = .regular
             glass.cornerRadius = 0
-            glass.tintColor = NSColor.black.withAlphaComponent(0.34)
+            glass.tintColor = NSColor.black.withAlphaComponent(0.16)
             glass.autoresizingMask = [.width, .height]
             addSubview(glass)
             glassView = glass
@@ -84,8 +84,8 @@ final class MainWindowBackdropView: NSView {
     func updateAppearance(isDark: Bool) {
         if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView {
             glass.tintColor = isDark
-                ? NSColor.black.withAlphaComponent(0.34)
-                : NSColor.white.withAlphaComponent(0.32)
+                ? NSColor.black.withAlphaComponent(0.16)
+                : NSColor.white.withAlphaComponent(0.24)
         }
     }
 
