@@ -320,10 +320,15 @@
     return best;
   };
 
+  const SIDEBAR_MIN_W = 210;
+  const SIDEBAR_MAX_W = 340;
   const clampSidebarWidth = (w) => {
-    const maxW = Math.max(240, Math.min(480, Math.floor(window.innerWidth * 0.45)));
-    return Math.round(Math.min(maxW, Math.max(200, w)));
+    const maxW = Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, Math.floor(window.innerWidth * 0.32)));
+    return Math.round(Math.min(maxW, Math.max(SIDEBAR_MIN_W, w)));
   };
+  if (savedSidebarWidth !== null) {
+    savedSidebarWidth = Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, savedSidebarWidth));
+  }
 
   let resizerEl = null;
   const ensureResizer = () => {
