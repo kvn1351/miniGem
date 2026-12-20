@@ -20,7 +20,9 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Determine release tag & version
         id: meta
@@ -40,16 +42,23 @@ jobs:
           sw_vers
           swift --version
 
+      - name: Validate scripts & run unit tests
+        run: |
+          for f in Resources/*.js; do node --check "$f"; done
+          swift test
+
       - name: Build miniGem.app (arm64)
         run: |
           swift build -c release --arch arm64
           BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/miniGem"
+          rm -rf miniGem.app
           mkdir -p miniGem.app/Contents/MacOS miniGem.app/Contents/Resources
           cp "$BIN_PATH" miniGem.app/Contents/MacOS/miniGem
           cp Resources/Info.plist miniGem.app/Contents/Info.plist
           cp Resources/*.js Resources/miniGem.icns miniGem.app/Contents/Resources/
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.meta.outputs.version }}" miniGem.app/Contents/Info.plist
-          codesign --force --deep --sign - --timestamp=none miniGem.app
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" miniGem.app/Contents/Info.plist
+          codesign --force --sign - --timestamp=none miniGem.app
           lipo -info miniGem.app/Contents/MacOS/miniGem
 
       - name: Package ZIP and DMG
