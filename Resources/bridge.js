@@ -524,24 +524,31 @@
 
       const isInteractiveRow = child.matches('a, button, [role="listitem"], [role="button"], .conversation, .side-nav-action-button');
       if (isInteractiveRow && cr.height >= 24 && cr.height <= 64) {
-        // If this link/button shares a compact single-row parent with a sibling ⋮ actions button
-        // (e.g., conversation row + positioned overflow menu button), constrain the PARENT row so ⋮ stays inside the pill!
+        // ONLY for conversation/notebook pill rows that share a compact single-row parent with a sibling ⋮ overflow button:
+        // constrain the PARENT row so ⋮ stays inside the hover pill.
+        // Never constrain full-bleed headers ("All ▽") or footer rows ("Profile ⚙️", "Location ↻").
         const parent = child.parentElement;
         if (parent && parent !== sidebar && !isInsideOverlay(parent)) {
           const pr = parent.getBoundingClientRect();
-          const hasSiblingActionBtn = pr.height >= 24 && pr.height <= 64
-            && [...parent.querySelectorAll('button, gem-icon-button, [role="button"]')]
-              .some(b => b !== child && !child.contains(b));
-          if (hasSiblingActionBtn) {
+          const siblingBtns = [...parent.querySelectorAll('button, gem-icon-button, [role="button"]')]
+            .filter(b => b !== child && !child.contains(b));
+          if (pr.height >= 24 && pr.height <= 64 && siblingBtns.length > 0) {
+            const hasAvatar = Boolean(parent.querySelector('img'));
+            const isHeaderOrFooterAction = hasAvatar || siblingBtns.some((b) => {
+              const label = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('mattooltip') || ''} ${b.textContent || ''}`.toLowerCase();
+              return /\b(filter|settings|refresh|update|location|help|search|collapse)\b/.test(label);
+            });
             const parentLeft = Math.round(pr.left - prevRect.left);
-            parent.removeAttribute('data-minigem-sidebar-inset');
-            parent.removeAttribute('data-minigem-sidebar-fill');
-            parent.removeAttribute('data-minigem-sidebar-row');
-            // Full-bleed header rows (e.g., "All  ▽") already have internal horizontal padding; only inset pills get W - 24px
-            if (parentLeft <= 4) {
-              parent.setAttribute('data-minigem-sidebar-fill', '1');
-            } else {
+            if (!isHeaderOrFooterAction && parentLeft > 4) {
+              parent.removeAttribute('data-minigem-sidebar-inset');
+              parent.removeAttribute('data-minigem-sidebar-fill');
               parent.setAttribute('data-minigem-sidebar-row', '1');
+            } else {
+              parent.removeAttribute('data-minigem-sidebar-row');
+              const pcs = getComputedStyle(parent);
+              if (parseFloat(pcs.marginLeft || '0') <= 2 && parseFloat(pcs.marginRight || '0') <= 2) {
+                parent.setAttribute('data-minigem-sidebar-fill', '1');
+              }
             }
             continue;
           }
@@ -563,17 +570,38 @@
       }
     }
 
-    // Compact profile name & tier subtitle next to the bottom-left sidebar avatar
-    if (!sidebar.querySelector('[data-minigem-profile-name="1"]')) {
-      const vh = window.innerHeight;
-      for (const img of sidebar.querySelectorAll('img')) {
-        const ir = img.getBoundingClientRect();
-        if (ir.top < vh * 0.65 || ir.width < 18 || ir.width > 52) continue;
-        let row = img.parentElement;
-        while (row && row !== sidebar && row.getBoundingClientRect().height <= 76 && row.getBoundingClientRect().width < prevW * 0.6) {
-          row = row.parentElement;
+    // Compact profile name & tier subtitle next to the bottom-left sidebar avatar,
+    // and ensure the profile+settings footer row spans the full sidebar width without extra right inset.
+    const vh = window.innerHeight;
+    for (const img of sidebar.querySelectorAll('img')) {
+      const ir = img.getBoundingClientRect();
+      if (ir.top < vh * 0.65 || ir.width < 18 || ir.width > 52) continue;
+      let row = img.parentElement;
+      while (row && row !== sidebar && row.getBoundingClientRect().height <= 76 && row.getBoundingClientRect().width < prevW * 0.6) {
+        row = row.parentElement;
+      }
+      if (!row || row === sidebar) continue;
+      // Walk up through compact footer wrappers: never constrain the profile+settings row with data-minigem-sidebar-row,
+      // and ensure full-row wrappers (no horizontal sibling beside them) fill the sidebar width cleanly.
+      let wrap = row;
+      while (wrap && wrap !== sidebar && wrap.getBoundingClientRect().height <= 88) {
+        wrap.removeAttribute('data-minigem-sidebar-row');
+        const wr = wrap.getBoundingClientRect();
+        const sibs = wrap.parentElement ? [...wrap.parentElement.children] : [];
+        const hasHorizontalSibling = sibs.some((s) => {
+          if (s === wrap) return false;
+          const sr = s.getBoundingClientRect();
+          return sr.width > 4 && sr.height > 4 && Math.abs(sr.top - wr.top) < Math.max(wr.height, sr.height) * 0.6;
+        });
+        if (!hasHorizontalSibling) {
+          const wcs = getComputedStyle(wrap);
+          if (parseFloat(wcs.marginLeft || '0') <= 2 && parseFloat(wcs.marginRight || '0') <= 2) {
+            wrap.setAttribute('data-minigem-sidebar-fill', '1');
+          }
         }
-        if (!row || row === sidebar) continue;
+        wrap = wrap.parentElement;
+      }
+      if (!sidebar.querySelector('[data-minigem-profile-name="1"]')) {
         const textNodes = [...row.querySelectorAll('span, div, p')].filter((el) => {
           if (el.children.length > 0 || el.closest('button, mat-icon, svg')) return false;
           const t = (el.textContent || '').trim();
@@ -584,9 +612,9 @@
           for (let i = 1; i < textNodes.length; i++) {
             textNodes[i].setAttribute('data-minigem-profile-sub', '1');
           }
-          break;
         }
       }
+      break;
     }
   };
 
