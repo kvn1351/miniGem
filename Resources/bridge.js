@@ -151,11 +151,23 @@
       min-width: var(--minigem-sidebar-width) !important;
       max-width: var(--minigem-sidebar-width) !important;
       flex: 0 0 var(--minigem-sidebar-width) !important;
+      overflow-x: hidden !important;
     }
     [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-fill="1"] {
       width: 100% !important;
       min-width: 0 !important;
       max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] [data-minigem-sidebar-inset="1"] {
+      width: auto !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    [data-minigem-sidebar="1"][data-minigem-custom-width="1"] *:not(svg):not(path):not(mat-icon):not(img) {
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     [data-minigem-pane-offset="1"] {
       margin-left: var(--minigem-sidebar-width) !important;
@@ -453,6 +465,7 @@
     document.documentElement.style.removeProperty('--minigem-sidebar-width');
     document.querySelectorAll('[data-minigem-custom-width="1"]').forEach(el => el.removeAttribute('data-minigem-custom-width'));
     document.querySelectorAll('[data-minigem-sidebar-fill="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-fill'));
+    document.querySelectorAll('[data-minigem-sidebar-inset="1"]').forEach(el => el.removeAttribute('data-minigem-sidebar-inset'));
     if (activePaneOffset) {
       activePaneOffset.removeAttribute('data-minigem-pane-offset');
       activePaneOffset = null;
@@ -469,11 +482,19 @@
       const prevRect = sidebar.getBoundingClientRect();
       const prevW = prevRect.width;
       if (prevW >= 140) {
-        const children = sidebar.querySelectorAll('div, nav, aside, section, side-navigation-content, side-navigation-v2, .mat-drawer-inner-container');
+        const children = sidebar.querySelectorAll('*');
         for (const child of children) {
+          const tag = child.tagName;
+          if (tag === 'SVG' || tag === 'PATH' || tag === 'IMG' || tag === 'MAT-ICON') continue;
           const cr = child.getBoundingClientRect();
-          if (cr.width >= prevW - 28 && cr.width <= prevW + 4 && cr.left <= prevRect.left + 20) {
+          if (cr.width < prevW - 44 || cr.width > prevW + 4) continue;
+          const leftInset = cr.left - prevRect.left;
+          if (leftInset <= 2 && cr.width >= prevW - 4) {
+            // Full-bleed column container (zero horizontal margin)
             child.setAttribute('data-minigem-sidebar-fill', '1');
+          } else if (leftInset > 2) {
+            // Inset pill/row container (has horizontal margin/padding; keep auto width so right margin is preserved)
+            child.setAttribute('data-minigem-sidebar-inset', '1');
           }
         }
         // If parent uses CSS Grid, resize the first column track directly
