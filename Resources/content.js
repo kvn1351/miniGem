@@ -991,6 +991,82 @@ function pick(o) {
   };
   applyGetAppVisibility(hideGetApp());
 
+  const sidebarFooterStyle = document.createElement('style');
+  document.head.append(sidebarFooterStyle);
+  const hideActivity = () => readPref('hideActivity', false);
+  const hideLocation = () => readPref('hideLocation', false);
+  const tagSidebarFooterItems = () => {
+    const clean = el => {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('mat-icon, svg, .cdk-visually-hidden, .sr-only').forEach(n => n.remove());
+      return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+    };
+    const sidebars = document.querySelectorAll('[data-minigem-sidebar="1"], bard-sidenav, side-navigation-content, side-navigation-v2, nav, aside');
+    const roots = sidebars.length ? sidebars : [document.body];
+    for (const root of roots) {
+      if (!root) continue;
+      for (const el of root.querySelectorAll('a, button, [role="button"], [role="listitem"]')) {
+        if (el.hasAttribute('data-gr-sidebar-activity')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 16 || r.height > 64 || r.top < window.innerHeight * 0.45) continue;
+        const label = clean(el);
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        const href = el.getAttribute('href') || '';
+        const icon = (el.querySelector('mat-icon')?.textContent || '').trim().toLowerCase();
+        if (/^activity$/i.test(label) || /^activity$/i.test(aria) || href.includes('myactivity.google.com') || (icon === 'history' && r.top > window.innerHeight * 0.6)) {
+          const wrapper = el.parentElement && el.parentElement.children.length === 1 && el.parentElement.getBoundingClientRect().height <= 68
+            ? el.parentElement
+            : el;
+          wrapper.setAttribute('data-gr-sidebar-activity', '1');
+        }
+      }
+      for (const el of root.querySelectorAll('location-footer, bard-location-footer, div, section, p, span')) {
+        if (el.hasAttribute('data-gr-sidebar-location')) continue;
+        const txt = (el.textContent || '');
+        if (!/\b(based on your places|from your ip address|update location)\b/i.test(txt)) continue;
+        if (/\bactivity\b/i.test(txt) || /\bnew chat\b/i.test(txt)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 14 || r.height > 96 || r.top < window.innerHeight * 0.5) continue;
+        // Walk up to the full location row (includes the bullet dot & refresh icon, stops before Activity or profile row)
+        let row = el;
+        let cur = el.parentElement;
+        while (cur && cur !== root && cur !== document.body) {
+          const cr = cur.getBoundingClientRect();
+          const ctxt = cur.textContent || '';
+          if (cr.height <= 96 && !/\bactivity\b/i.test(ctxt) && !/\bsettings\b/i.test(ctxt) && !cur.querySelector('img')) {
+            row = cur;
+            cur = cur.parentElement;
+          } else {
+            break;
+          }
+        }
+        row.setAttribute('data-gr-sidebar-location', '1');
+      }
+    }
+  };
+  const applySidebarFooterVisibility = () => {
+    const act = hideActivity();
+    const loc = hideLocation();
+    if (act || loc) tagSidebarFooterItems();
+    sidebarFooterStyle.textContent = (act ? `
+      [data-gr-sidebar-activity="1"],
+      [data-test-id="activity-button"],
+      a[href*="myactivity.google.com"] { display: none !important; }
+    ` : '') + (loc ? `
+      [data-gr-sidebar-location="1"],
+      location-footer,
+      bard-location-footer,
+      .location-footer { display: none !important; }
+    ` : '');
+  };
+  applySidebarFooterVisibility();
+  const sidebarFooterObserver = new MutationObserver(() => {
+    if (hideActivity() || hideLocation()) tagSidebarFooterItems();
+  });
+  if (document.body) sidebarFooterObserver.observe(document.body, { childList: true, subtree: true });
+  setTimeout(applySidebarFooterVisibility, 500);
+  setTimeout(applySidebarFooterVisibility, 1800);
+
   const ptTimeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Los_Angeles',
     hour: 'numeric',
@@ -1624,6 +1700,20 @@ function pick(o) {
     getAppHidden.checked = hideGetApp();
     getAppLabel.append(getAppHidden, document.createTextNode('Hide “Get app” button'));
     dialog.append(getAppLabel);
+    const activityLabel = document.createElement('label');
+    activityLabel.className = 'toggle';
+    const activityHidden = document.createElement('input');
+    activityHidden.type = 'checkbox';
+    activityHidden.checked = hideActivity();
+    activityLabel.append(activityHidden, document.createTextNode('Hide sidebar Activity button'));
+    dialog.append(activityLabel);
+    const locationLabel = document.createElement('label');
+    locationLabel.className = 'toggle';
+    const locationHidden = document.createElement('input');
+    locationHidden.type = 'checkbox';
+    locationHidden.checked = hideLocation();
+    locationLabel.append(locationHidden, document.createTextNode('Hide sidebar location info'));
+    dialog.append(locationLabel);
     const higherLimitsLabel = document.createElement('label');
     higherLimitsLabel.className = 'toggle';
     const higherLimitsEnabled = document.createElement('input');
@@ -1682,6 +1772,8 @@ function pick(o) {
     previewToggle(feedbackHidden, 'hideFeedback', applyFeedbackVisibility);
     previewToggle(tooltipsHidden, 'hideTooltips', applyTooltipVisibility);
     previewToggle(getAppHidden, 'hideGetApp', applyGetAppVisibility);
+    previewToggle(activityHidden, 'hideActivity', applySidebarFooterVisibility);
+    previewToggle(locationHidden, 'hideLocation', applySidebarFooterVisibility);
     previewToggle(higherLimitsEnabled, 'showHigherLimits', applyHigherLimitsIndicator);
     const actions = document.createElement('div');
     actions.className = 'actions';
@@ -1716,6 +1808,9 @@ function pick(o) {
       applyTooltipVisibility(tooltipsHidden.checked);
       GM_setValue('hideGetApp', getAppHidden.checked);
       applyGetAppVisibility(getAppHidden.checked);
+      GM_setValue('hideActivity', activityHidden.checked);
+      GM_setValue('hideLocation', locationHidden.checked);
+      applySidebarFooterVisibility();
       GM_setValue('showHigherLimits', higherLimitsEnabled.checked);
       applyHigherLimitsIndicator(higherLimitsEnabled.checked);
       GM_setValue('alwaysExpandMessages', expandEnabled.checked);
@@ -1749,6 +1844,7 @@ function pick(o) {
       applyFeedbackVisibility(hideFeedback());
       applyTooltipVisibility(hideTooltips());
       applyGetAppVisibility(hideGetApp());
+      applySidebarFooterVisibility();
       applyHigherLimitsIndicator(showHigherLimits());
       applyCodeTheme(codeTheme());
       applyFonts();
