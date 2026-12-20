@@ -46,6 +46,9 @@
   let cachedThinkingLevel = '';
   let probingThinking = false;
   let busyWithAction = false;
+  let attaching = false;
+  let attachGeneration = 0;
+  let clearRequestedGen = 0;
   let defaultsAppliedForRoute = '';
   let defaultsInFlight = Promise.resolve();
 
@@ -1107,16 +1110,6 @@
     }, 8000);
   };
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', startObserving, { once: true });
-  } else {
-    startObserving();
-  }
-
-  let attaching = false;
-  let attachGeneration = 0;
-  let clearRequestedGen = 0;
-
   const findAttachmentPreviews = () => {
     const direct = previews();
     if (direct.length) return direct;
@@ -1408,4 +1401,10 @@
     }
     return 'Unknown overlay action.';
   };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startObserving, { once: true });
+  } else {
+    startObserving();
+  }
 })();

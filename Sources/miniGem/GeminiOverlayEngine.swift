@@ -472,7 +472,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             "payload": payload ?? NSNull(),
         ]
         return try await webView.callAsyncJavaScript(
-            "return await globalThis.miniGemOverlay(action, payload)",
+            "if (typeof globalThis.miniGemOverlay !== 'function') return 'Gemini is still loading — try again in a moment.'; return await globalThis.miniGemOverlay(action, payload);",
             arguments: arguments,
             in: nil,
             contentWorld: world
