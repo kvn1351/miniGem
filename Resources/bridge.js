@@ -56,6 +56,11 @@
       border-right-color: transparent !important;
     }
 
+    /* Keep Gemini's fixed top-left brand logo aligned on the same row as the shifted search & sidebar toggle buttons */
+    [data-minigem-logo="1"] {
+      transform: translateY(38px) !important;
+    }
+
     /* Soft macOS-style translucent hover states inside the glass sidebar */
     [data-minigem-sidebar="1"] a:hover,
     [data-minigem-sidebar="1"] [role="listitem"]:hover,
@@ -155,7 +160,34 @@
   };
 
   let activeSidebar = null;
+  let activeLogo = null;
   let lastReportedKey = '';
+
+  const findTopLeftLogoElement = (sidebar) => {
+    if (activeLogo && activeLogo.isConnected) return activeLogo;
+    const points = [[36, 22], [72, 22], [96, 22], [44, 16]];
+    const seen = new Set();
+    let best = null;
+    for (const [x, y] of points) {
+      for (const el of document.elementsFromPoint(x, y)) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        if (el === document.documentElement || el === document.body) continue;
+        if (sidebar && (el === sidebar || el.contains(sidebar))) continue;
+        const r = el.getBoundingClientRect();
+        // Compact brand logo sitting above the shifted sidebar header (fixed/absolute top-left)
+        if (r.left <= 48 && r.top >= -4 && r.top < 36 && r.width >= 40 && r.width <= 220 && r.height >= 16 && r.height <= 64) {
+          const text = (el.textContent || '').trim();
+          if (/^gemini\b/i.test(text) || el.querySelector('svg, img, a[href="/app"], a[href="/"]')) {
+            if (!best || el.contains(best)) {
+              best = el;
+            }
+          }
+        }
+      }
+    }
+    return best;
+  };
 
   const applyGlassSidebar = () => {
     try {
@@ -208,6 +240,16 @@
             el.setAttribute('data-minigem-glass-clear', '1');
           }
         }
+
+        // Align Gemini's fixed top-left logo with the shifted sidebar search & collapse buttons
+        const logo = findTopLeftLogoElement(sidebar);
+        if (logo) {
+          activeLogo = logo;
+          logo.setAttribute('data-minigem-logo', '1');
+        }
+      } else if (activeLogo) {
+        activeLogo.removeAttribute('data-minigem-logo');
+        activeLogo = null;
       }
 
       document.documentElement.classList.toggle('minigem-sidebar-hidden', sidebarWidth < 20);
