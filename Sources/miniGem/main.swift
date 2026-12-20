@@ -582,8 +582,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     @objc private func pasteFromClipboard(_ sender: Any?) {
-        if overlay.isKeyWindow, let image = ComposerImage.fromClipboard(.general) {
-            overlay.attachImage(image)
+        if overlay.isKeyWindow || (overlay.isVisible && !window.isKeyWindow) {
+            overlay.pasteFromClipboard()
             return
         }
         guard window.isKeyWindow, web.url?.host == home.host,

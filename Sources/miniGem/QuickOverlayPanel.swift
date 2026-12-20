@@ -51,6 +51,7 @@ final class ImageDropContainerView: NSView {
 final class FloatingAssistantPanel: NSPanel {
     var onEscape: (() -> Void)?
     var onPasteImage: ((ComposerImage) -> Bool)?
+    var onPasteText: ((String) -> Void)?
     var onNewChatShortcut: (() -> Void)?
     var onOpenInMainShortcut: (() -> Void)?
     var onToggleThemeShortcut: (() -> Void)?
@@ -82,9 +83,14 @@ final class FloatingAssistantPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, event.keyCode == 53 {
-            onEscape?()
-            return
+        if event.type == .keyDown {
+            if event.keyCode == 53 {
+                onEscape?()
+                return
+            }
+            if handleCommandKeyEvent(event) {
+                return
+            }
         }
 
         switch event.type {
@@ -156,9 +162,51 @@ final class FloatingAssistantPanel: NSPanel {
         }
     }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
+    @objc func paste(_ sender: Any?) {
+        _ = performOverlayPaste()
+    }
+
+    @objc func pasteAsPlainText(_ sender: Any?) {
+        _ = performOverlayPaste()
+    }
+
+    @discardableResult
+    func performOverlayPaste() -> Bool {
+        if let image = ComposerImage.fromClipboard(.general), onPasteImage?(image) == true {
+            return true
+        }
+        if let textView = firstResponder as? NSTextView, textView.isEditable {
+            let before = textView.string
+            textView.pasteAsPlainText(self)
+            if textView.string == before,
+               let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                textView.insertText(text, replacementRange: textView.selectedRange())
+            }
+            return true
+        }
+        if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+            onPasteText?(text)
+            return true
+        }
+        return sendToResponderChain(#selector(NSText.paste(_:)))
+    }
+
+    private func sendToResponderChain(_ selector: Selector) -> Bool {
+        var responder = firstResponder
+        while let current = responder {
+            if current !== self && current.responds(to: selector) {
+                current.perform(selector, with: self)
+                return true
+            }
+            responder = current.nextResponder
+        }
+        return NSApp.sendAction(selector, to: nil, from: self)
+    }
+
+    private func handleCommandKeyEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard !flags.isEmpty else { return false }
         let chars = event.charactersIgnoringModifiers?.lowercased()
 
         if matchesToggleThemeEvent?(event) == true {
@@ -169,18 +217,19 @@ final class FloatingAssistantPanel: NSPanel {
         if flags == .command {
             switch chars {
             case "v":
-                if let image = ComposerImage.fromClipboard(.general), onPasteImage?(image) == true {
+                return performOverlayPaste()
+            case "c":
+                return sendToResponderChain(#selector(NSText.copy(_:)))
+            case "x":
+                return sendToResponderChain(#selector(NSText.cut(_:)))
+            case "a":
+                return sendToResponderChain(#selector(NSText.selectAll(_:)))
+            case "z":
+                if let tv = firstResponder as? NSTextView, let um = tv.undoManager, um.canUndo {
+                    um.undo()
                     return true
                 }
-                if NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self) { return true }
-            case "c":
-                if NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self) { return true }
-            case "x":
-                if NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self) { return true }
-            case "a":
-                if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self) { return true }
-            case "z":
-                if NSApp.sendAction(Selector(("undo:")), to: nil, from: self) { return true }
+                return sendToResponderChain(Selector(("undo:")))
             case "n":
                 onNewChatShortcut?()
                 return true
@@ -194,10 +243,26 @@ final class FloatingAssistantPanel: NSPanel {
                 onEscape?()
                 return true
             default:
-                break
+                return false
             }
         } else if flags == [.command, .shift] {
-            if chars == "z", NSApp.sendAction(Selector(("redo:")), to: nil, from: self) { return true }
+            if chars == "v" {
+                return performOverlayPaste()
+            }
+            if chars == "z" {
+                if let tv = firstResponder as? NSTextView, let um = tv.undoManager, um.canRedo {
+                    um.redo()
+                    return true
+                }
+                return sendToResponderChain(Selector(("redo:")))
+            }
+        }
+        return false
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleCommandKeyEvent(event) {
+            return true
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -267,6 +332,11 @@ final class QuickOverlayController: ObservableObject {
             guard let self else { return false }
             self.engine.attachImage(image)
             return true
+        }
+        panel.onPasteText = { [weak self] text in
+            guard let self else { return }
+            self.draftText += text
+            self.focusTrigger += 1
         }
         panel.onNewChatShortcut = { [weak self] in
             self?.startNewChat()
@@ -353,6 +423,10 @@ final class QuickOverlayController: ObservableObject {
     func attachImage(_ image: ComposerImage) {
         engine.attachImage(image)
         focusTrigger += 1
+    }
+
+    func pasteFromClipboard() {
+        _ = panel.performOverlayPaste()
     }
 
     func pickImageFromDisk() {

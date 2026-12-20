@@ -40,20 +40,24 @@ struct ComposerImage {
             return Self(data: gif, name: "Pasted.gif", mimeType: "image/gif")
         }
 
-        // 3. Check TIFF / HEIC / generic NSImage and transcode cleanly to PNG
-        if let tiff = pasteboard.data(forType: .tiff),
-           let png = pngData(from: tiff) {
-            return Self(data: png, name: "Pasted.png", mimeType: "image/png")
-        }
+        // 3. Check HEIC, and fall back to TIFF / generic NSImage only when no plain text is on the pasteboard
+        // (avoids mistaking rich text / PDF text copies for image attachments)
         if let heic = pasteboard.data(forType: NSPasteboard.PasteboardType("public.heic")),
            let png = pngData(from: heic) {
             return Self(data: png, name: "Pasted.png", mimeType: "image/png")
         }
-        if let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage],
-           let first = images.first,
-           let tiff = first.tiffRepresentation,
-           let png = pngData(from: tiff) {
-            return Self(data: png, name: "Pasted.png", mimeType: "image/png")
+        let hasPlainText = (pasteboard.string(forType: .string)?.isEmpty == false)
+        if !hasPlainText {
+            if let tiff = pasteboard.data(forType: .tiff),
+               let png = pngData(from: tiff) {
+                return Self(data: png, name: "Pasted.png", mimeType: "image/png")
+            }
+            if let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage],
+               let first = images.first,
+               let tiff = first.tiffRepresentation,
+               let png = pngData(from: tiff) {
+                return Self(data: png, name: "Pasted.png", mimeType: "image/png")
+            }
         }
 
         return nil
