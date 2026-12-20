@@ -97,15 +97,21 @@
     }
     [data-minigem-sidebar="1"] ::-webkit-scrollbar-thumb,
     [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb {
-      background-color: var(--minigem-scrollbar-thumb, rgba(0, 0, 0, 0.36)) !important;
+      background-color: transparent !important;
       border-radius: 999px !important;
       border: 3.5px solid transparent !important;
       border-right-width: 4.5px !important;
       background-clip: padding-box !important;
       min-height: 28px !important;
     }
+    [data-minigem-unified-scroll="1"][data-minigem-scrolling="1"]::-webkit-scrollbar-thumb,
+    [data-minigem-sidebar="1"] [data-minigem-scrolling="1"]::-webkit-scrollbar-thumb {
+      background-color: var(--minigem-scrollbar-thumb, rgba(0, 0, 0, 0.36)) !important;
+    }
     [data-minigem-sidebar="1"] ::-webkit-scrollbar-thumb:hover,
-    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb:hover {
+    [data-minigem-sidebar="1"] ::-webkit-scrollbar-thumb:active,
+    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb:hover,
+    [data-minigem-unified-scroll="1"]::-webkit-scrollbar-thumb:active {
       background-color: var(--minigem-scrollbar-thumb-hover, rgba(0, 0, 0, 0.56)) !important;
     }
     [data-minigem-unified-scroll="1"] > * {
@@ -608,6 +614,17 @@
     // 5. Wrap Notebooks + All together into ONE single scrollable container
     const unified = document.createElement('div');
     unified.setAttribute('data-minigem-unified-scroll', '1');
+    let scrollHideTimer = null;
+    const showScrollbarTemporarily = () => {
+      unified.setAttribute('data-minigem-scrolling', '1');
+      if (scrollHideTimer) clearTimeout(scrollHideTimer);
+      scrollHideTimer = setTimeout(() => {
+        unified.removeAttribute('data-minigem-scrolling');
+        scrollHideTimer = null;
+      }, 750);
+    };
+    unified.addEventListener('scroll', showScrollbarTemporarily, { passive: true });
+    unified.addEventListener('wheel', showScrollbarTemporarily, { passive: true });
     splitParent.insertBefore(unified, scrollableChildren[0]);
     for (const child of scrollableChildren) {
       unified.appendChild(child);
