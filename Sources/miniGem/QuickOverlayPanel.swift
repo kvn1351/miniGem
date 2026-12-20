@@ -56,7 +56,7 @@ final class FloatingAssistantPanel: NSPanel {
     var onToggleThemeShortcut: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+    override var canBecomeMain: Bool { true }
 
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
@@ -127,6 +127,8 @@ final class QuickOverlayController: ObservableObject {
     var onOpenInMainWindow: ((URL?) -> Void)?
     var onRequestSignIn: (() -> Void)?
     var onToggleTheme: (() -> Void)?
+    var onWillActivateOverlayOnly: (() -> Void)?
+    var onDidActivateOverlayOnly: (() -> Void)?
 
     private let panel: FloatingAssistantPanel
     private let panelWidth: CGFloat = 580
@@ -142,6 +144,7 @@ final class QuickOverlayController: ObservableObject {
             defer: false
         )
         panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isOpaque = false
@@ -281,9 +284,7 @@ final class QuickOverlayController: ObservableObject {
         engine.warmUpIfNeeded()
         rememberPreviousApp()
         positionOnActiveScreenIfNeeded()
-        NSRunningApplication.current.activate(options: [])
-        panel.orderFrontRegardless()
-        panel.makeKeyAndOrderFront(nil)
+        activatePanelOnly()
         focusTrigger += 1
     }
 
@@ -294,10 +295,24 @@ final class QuickOverlayController: ObservableObject {
         rememberPreviousApp()
         hasPositionedOnce = false
         positionOnActiveScreenIfNeeded()
-        NSRunningApplication.current.activate(options: [])
+        activatePanelOnly()
+        focusTrigger += 1
+    }
+
+    private func activatePanelOnly() {
+        let wasInactive = !NSApp.isActive
+        if wasInactive {
+            onWillActivateOverlayOnly?()
+        }
         panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
-        focusTrigger += 1
+        panel.makeMain()
+        if wasInactive {
+            NSRunningApplication.current.activate(options: [])
+            DispatchQueue.main.async { [weak self] in
+                self?.onDidActivateOverlayOnly?()
+            }
+        }
     }
 
     func startNewChat() {

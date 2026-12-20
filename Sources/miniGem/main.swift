@@ -2,9 +2,14 @@ import AppKit
 import SwiftUI
 import WebKit
 
+final class MainAppWindow: NSWindow {
+    var suppressMain = false
+    override var canBecomeMain: Bool { !suppressMain && super.canBecomeMain }
+}
+
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-    private let window: NSWindow
+    private let window: MainAppWindow
     private let backdrop = MainWindowBackdropView(frame: .zero)
     private let web: WKWebView
     private let world = WKContentWorld.world(name: "miniGem")
@@ -19,7 +24,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private var hasExplicitThemeOverride = false
 
     override init() {
-        window = NSWindow(
+        window = MainAppWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 780),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -87,6 +92,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         overlay.onToggleTheme = { [weak self] in
             self?.toggleTheme()
         }
+        overlay.onWillActivateOverlayOnly = { [weak self] in
+            guard let self else { return }
+            self.window.suppressMain = true
+            self.window.resignMain()
+        }
+        overlay.onDidActivateOverlayOnly = { [weak self] in
+            self?.window.suppressMain = false
+        }
 
         makeMenu()
         hotKeys = HotKeys { [weak self] id in
@@ -147,9 +160,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     private func showMainWindow() {
+        window.suppressMain = false
         window.deminiaturize(nil)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        window.makeMain()
         window.orderFrontRegardless()
         window.makeFirstResponder(web)
     }
