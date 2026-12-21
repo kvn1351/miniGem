@@ -154,12 +154,6 @@ struct ComposerImage: Sendable {
         }
     }
 
-    static func fromFileURLAsync(_ url: URL) async -> Self? {
-        await Task.detached(priority: .userInitiated) {
-            Self.fromFileURL(url)
-        }.value
-    }
-
     private static func pngData(from data: Data) -> Data? {
         if let rep = NSBitmapImageRep(data: data),
            let png = rep.representation(using: .png, properties: [:]) {

@@ -37,7 +37,6 @@ struct QuickOverlayView: View {
     let onNewChat: () -> Void
     let onOpenInMain: () -> Void
     let onToggleTheme: () -> Void
-    let onPickImage: () -> Void
     let onOpenLink: (URL) -> Void
     let onSignIn: () -> Void
     let onClose: () -> Void
@@ -527,20 +526,6 @@ struct QuickOverlayView: View {
                     onSubmit()
                 }
             }
-
-            // Attach Image Button
-            Button(action: onPickImage) {
-                ZStack {
-                    Circle()
-                        .fill(composerButtonFill)
-                        .frame(width: 32, height: 32)
-                    Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.86))
-                }
-            }
-            .buttonStyle(.plain)
-            .help("Attach image (or paste ⌘V / drag & drop)")
 
             // Mic Button (optional voice input with Siri glow)
             Button {

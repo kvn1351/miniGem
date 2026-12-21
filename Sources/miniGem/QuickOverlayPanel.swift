@@ -27,7 +27,6 @@ final class QuickOverlayController: ObservableObject {
     private let panelCornerRadius: CGFloat = 26
     private var currentHeight: CGFloat = 66
     private var hasPositionedOnce = false
-    private var isImagePickerOpen = false
     private var previousApp: NSRunningApplication?
     private var usedVoiceForDraft = false
 
@@ -161,31 +160,6 @@ final class QuickOverlayController: ObservableObject {
 
     func pasteFromClipboard() {
         _ = panel.performOverlayPaste()
-    }
-
-    func pickImageFromDisk() {
-        guard !isImagePickerOpen else { return }
-        isImagePickerOpen = true
-        let openPanel = NSOpenPanel()
-        openPanel.canChooseFiles = true
-        openPanel.canChooseDirectories = false
-        openPanel.allowsMultipleSelection = false
-        openPanel.allowedContentTypes = [.image]
-        openPanel.prompt = "Attach"
-        openPanel.level = .floating
-        openPanel.begin { [weak self] response in
-            Task { @MainActor in
-                guard let self else { return }
-                self.isImagePickerOpen = false
-                if response == .OK, let url = openPanel.url,
-                   let image = await ComposerImage.fromFileURLAsync(url) {
-                    self.attachImage(image)
-                }
-                if self.panel.isVisible {
-                    self.panel.makeKeyAndOrderFront(nil)
-                }
-            }
-        }
     }
 
     func applyAppearance(isDark: Bool) {
@@ -399,7 +373,6 @@ private struct QuickOverlayHostView: View {
             onNewChat: { controller.startNewChat() },
             onOpenInMain: { controller.openCurrentThreadInMain() },
             onToggleTheme: { controller.onToggleTheme?() },
-            onPickImage: { controller.pickImageFromDisk() },
             onOpenLink: { url in controller.openExternalLink(url) },
             onSignIn: { controller.requestSignIn() },
             onClose: { controller.hide() },
