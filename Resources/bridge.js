@@ -234,6 +234,13 @@
       display: none;
       touch-action: none;
     }
+    html:has(bard-sidenav[data-minigem-sidebar]:not(.sidenav-open)) #minigem-sidebar-resizer {
+      display: none !important;
+    }
+    /* Gemini uses a resize cursor on the rail even without miniGem's grip. */
+    [data-minigem-sidebar] .rail .sidenav-with-history-container.collapsed {
+      cursor: auto !important;
+    }
     #minigem-sidebar-resizer::after {
       content: '';
       position: absolute;
@@ -398,7 +405,7 @@
   let activeGridParent = null;
   let activeLogo = null;
   let activePaneOffset = null;
-  let isResizingSidebar = false;
+  let finishSidebarResize = null;
   let sidebarToggleUntil = 0;
   let savedSidebarWidth = null;
   let taggedFluidNodes = new WeakSet();
@@ -453,6 +460,8 @@
   }
 
   let resizerEl = null;
+  const canResizeSidebar = () => !compactLayout.matches && Date.now() >= sidebarToggleUntil
+    && activeSidebar?.isConnected && !isSidebarCollapsed(activeSidebar);
   const ensureResizer = () => {
     if (resizerEl && resizerEl.isConnected) return resizerEl;
     if (!document.body) return null;
@@ -460,7 +469,7 @@
     resizerEl.id = 'minigem-sidebar-resizer';
 
     resizerEl.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || !activeSidebar) return;
+      if (event.button !== 0 || finishSidebarResize || !canResizeSidebar()) return;
       event.preventDefault();
       event.stopPropagation();
       try { resizerEl.setPointerCapture(event.pointerId); } catch (_) {}
@@ -468,7 +477,6 @@
       const startW = clampSidebarWidth(activeSidebar.getBoundingClientRect().width);
       prepareCustomSidebarWidth(activeSidebar, startW);
 
-      isResizingSidebar = true;
       resizerEl.classList.add('dragging');
       document.documentElement.classList.add('minigem-resizing');
 
@@ -477,9 +485,7 @@
 
       const flushDrag = () => {
         dragRaf = 0;
-        if (!isResizingSidebar || !activeSidebar) return;
         const w = pendingW;
-        savedSidebarWidth = w;
         // Pure CSS-variable update inside WebKit's own frame—zero AppKit IPC, zero forced reflow, zero tearing
         document.documentElement.style.setProperty('--minigem-sidebar-width', `${w}px`);
         document.documentElement.style.setProperty('--minigem-live-sidebar-w', `${w}px`);
@@ -487,41 +493,47 @@
       };
 
       const onMove = (e) => {
-        if (!isResizingSidebar) return;
+        if (e.pointerId !== event.pointerId) return;
         pendingW = clampSidebarWidth(e.clientX);
         if (!dragRaf) dragRaf = requestAnimationFrame(flushDrag);
       };
 
-      const onUp = (e) => {
-        if (!isResizingSidebar) return;
+      const finish = (save) => {
         if (dragRaf) {
           cancelAnimationFrame(dragRaf);
           dragRaf = 0;
         }
-        savedSidebarWidth = pendingW;
-        document.documentElement.style.setProperty('--minigem-sidebar-width', `${pendingW}px`);
-        document.documentElement.style.setProperty('--minigem-live-sidebar-w', `${pendingW}px`);
-        resizerEl.style.left = `${pendingW}px`;
-
-        isResizingSidebar = false;
+        finishSidebarResize = null;
         resizerEl?.classList.remove('dragging');
         document.documentElement.classList.remove('minigem-resizing');
-        try { resizerEl?.releasePointerCapture(e.pointerId); } catch (_) {}
+        try { resizerEl.releasePointerCapture(event.pointerId); } catch (_) {}
         resizerEl?.removeEventListener('pointermove', onMove);
         resizerEl?.removeEventListener('pointerup', onUp);
         resizerEl?.removeEventListener('pointercancel', onUp);
-        if (savedSidebarWidth) {
+        resizerEl.removeEventListener('lostpointercapture', onUp);
+        if (save) {
+          savedSidebarWidth = pendingW;
           try { localStorage.setItem('minigem:sidebarWidth', String(savedSidebarWidth)); } catch (_) {}
+        } else {
+          clearCustomSidebarWidth();
         }
-        requestAnimationFrame(() => applyGlassSidebar());
+        scheduleLayout();
       };
+      const onUp = (e) => {
+        if (e.pointerId === event.pointerId && finishSidebarResize) {
+          finish(e.type === 'pointerup' && canResizeSidebar());
+        }
+      };
+      finishSidebarResize = finish;
 
       resizerEl.addEventListener('pointermove', onMove);
       resizerEl.addEventListener('pointerup', onUp);
       resizerEl.addEventListener('pointercancel', onUp);
+      resizerEl.addEventListener('lostpointercapture', onUp);
     });
 
     resizerEl.addEventListener('dblclick', (event) => {
+      if (!canResizeSidebar()) return;
       event.preventDefault();
       event.stopPropagation();
       savedSidebarWidth = null;
@@ -535,13 +547,14 @@
   };
 
   const updateResizerPosition = (sidebarWidth) => {
-    const el = ensureResizer();
-    if (!el) return;
-    if (sidebarWidth >= 140) {
-      el.style.display = 'block';
-      el.style.left = `${sidebarWidth}px`;
-    } else {
-      el.style.display = 'none';
+    if (sidebarWidth >= 140 && Date.now() >= sidebarToggleUntil) {
+      const el = ensureResizer();
+      if (el) {
+        el.style.left = `${sidebarWidth}px`;
+        el.style.display = 'block';
+      }
+    } else if (resizerEl) {
+      resizerEl.style.display = 'none';
     }
   };
 
@@ -852,7 +865,7 @@
     while (splitParent && splitParent !== sidebar && !anchors.every(a => splitParent.contains(a))) {
       splitParent = splitParent.parentElement;
     }
-    if (!splitParent || !anchors.every(a => splitParent.contains(a))) return;
+    if (!splitParent || splitParent === sidebar || !anchors.every(a => splitParent.contains(a))) return;
 
     // Map each direct child of splitParent to whether it's static top nav, scrollable (Notebooks/All), or static footer
     const directChildren = [...splitParent.children];
@@ -884,14 +897,13 @@
       directChildren[i].setAttribute('data-minigem-static-item', '1');
     }
 
-    // Make splitParent and any scrollable ancestor inside sidebar non-scrolling flex columns
+    // Let Gemini size the outer sidebar; only its inner scroll hosts may grow.
     let host = splitParent;
-    while (host && host !== sidebar.parentElement) {
+    while (host && host !== sidebar) {
       const oy = getComputedStyle(host).overflowY;
       if (host === splitParent || oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
         host.setAttribute('data-minigem-static-host', '1');
       }
-      if (host === sidebar) break;
       host = host.parentElement;
     }
 
@@ -964,6 +976,7 @@
   // Locale-independent collapsed check (geometry + ARIA/class hints, works in all languages)
   const isSidebarCollapsed = (sidebar) => {
     if (!sidebar) return true;
+    if (sidebar.matches('bard-sidenav')) return !sidebar.classList.contains('sidenav-open');
     let el = sidebar;
     for (let i = 0; i < 4 && el && el !== document.body; i++) {
       const cls = typeof el.className === 'string' ? el.className : '';
@@ -996,11 +1009,15 @@
   };
 
   const applyGlassSidebar = () => {
-    if (isResizingSidebar) return;
+    if (finishSidebarResize) {
+      if (canResizeSidebar()) return;
+      finishSidebarResize(false);
+    }
     try {
       const sidebar = compactLayout.matches ? null
-        : (activeSidebar && activeSidebar.isConnected && activeSidebar.getBoundingClientRect().width > 20)
-          ? activeSidebar : findSidebarElement();
+        : document.querySelector('bard-sidenav-container > bard-sidenav')
+          || (activeSidebar?.isConnected && activeSidebar.getBoundingClientRect().width > 20
+            ? activeSidebar : findSidebarElement());
 
       if (activeSidebar && activeSidebar !== sidebar) {
         activeSidebar.removeAttribute('data-minigem-sidebar');
@@ -1038,7 +1055,7 @@
 
         const rect = sidebar.getBoundingClientRect();
         sidebarWidth = Math.round(Math.max(0, rect.right));
-        if (sidebarWidth >= 140) {
+        if (!collapsed && sidebarWidth >= 140) {
           document.documentElement.style.setProperty('--minigem-live-sidebar-w', `${sidebarWidth}px`);
           if (!taggedFluid) tagSidebarFluidChildren(sidebar);
         }
@@ -1113,7 +1130,7 @@
         }
 
         // Pin primary sidebar navigation buttons (Library, Images, Scheduled, Customise, More) above the scrollable area
-        if (sidebarWidth >= 140) {
+        if (!collapsed && sidebarWidth >= 140) {
           pinSidebarNavButtons(sidebar);
         }
       } else {
@@ -1398,7 +1415,9 @@
     let toggleFinishTimer = null;
     const isSidebarToggleControl = (btn) => {
       if (!btn) return false;
+      if (btn.closest('.close-sidenav-button, button.side-nav-sparkle-button')) return true;
       const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('mattooltip') || ''} ${btn.getAttribute('data-test-id') || ''}`.toLowerCase();
+      if (/\bclose (?:the )?(?:sidebar|side navigation)\b/.test(label)) return true;
       if (/\b(search|new chat|settings|filter|more|close|delete|share|pin|rename)\b/.test(label)) return false;
       if (/\b(collapse|expand|main menu|navigation drawer|side.?nav|sidebar|hide menu|show menu|toggle.*menu|toggle.*sidebar)\b/.test(label)) {
         return true;
@@ -1411,7 +1430,7 @@
     // Catch sidebar toggle clicks cleanly: release custom width ONLY during actual collapse/expand transitions
     document.addEventListener('click', (event) => {
       const btn = event.target?.closest?.('button, [role="button"]');
-      if (isSidebarToggleControl(btn)) {
+      if (!compactLayout.matches && isSidebarToggleControl(btn)) {
         sidebarToggleUntil = Date.now() + 420;
         clearCustomSidebarWidth();
         if (toggleFinishTimer) clearTimeout(toggleFinishTimer);
