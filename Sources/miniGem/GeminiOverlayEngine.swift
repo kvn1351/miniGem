@@ -373,24 +373,29 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             // Serialize stopping prior playback before starting the new reply so stop-listen never kills the new audio
             if hadPriorPlayback {
                 await self.webView.pauseAllMediaPlayback()
+                guard !Task.isCancelled else { return }
                 _ = try? await self.callBridge("stop-listen")
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
             }
 
             do {
                 _ = try? await self.callBridge("set-active", payload: true)
+                guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 let err = try await self.callBridge("listen", payload: ["turnIndex": turnIndex])
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 if !err.isEmpty {
                     self.speakingMessageID = nil
                     self.isLoadingSpeech = false
                     self.errorBanner = err
+                    self.syncBridgeIdleState()
                     return
                 }
             } catch {
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 self.speakingMessageID = nil
                 self.isLoadingSpeech = false
+                self.errorBanner = "Couldn’t start Gemini playback. Try Listen again."
+                self.syncBridgeIdleState()
                 return
             }
 
@@ -401,6 +406,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 let playbackState = await self.webView.requestMediaPlaybackState()
+                guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 let playingNow = (playbackState == .playing) || self.domReportsTTSPlaying
                 if playingNow {
                     sawPlaying = true
@@ -415,6 +421,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 } else if ContinuousClock.now >= loadDeadline {
                     self.speakingMessageID = nil
                     self.isLoadingSpeech = false
+                    self.errorBanner = "Gemini didn’t start playback. Try Listen again."
                     self.syncBridgeIdleState()
                     return
                 }
@@ -432,8 +439,9 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         guard hadPlayback else { return }
         webView.pauseAllMediaPlayback(completionHandler: nil)
         Task { [weak self] in
-            _ = try? await self?.callBridge("stop-listen")
-            self?.syncBridgeIdleState()
+            guard let self, self.speakingMessageID == nil else { return }
+            _ = try? await self.callBridge("stop-listen")
+            self.syncBridgeIdleState()
         }
     }
 

@@ -833,7 +833,18 @@
     return Boolean(findActiveTtsStopButton());
   };
 
+  let listenRequest = 0;
+  let openListenMenu = null;
+  const listenMenuFor = button => document.getElementById(button.getAttribute('aria-controls') || '');
+  const closeListenMenu = () => {
+    const button = openListenMenu;
+    openListenMenu = null;
+    if (button?.isConnected && button.getAttribute('aria-expanded') === 'true') button.click();
+  };
+
   const stopOfficialListen = () => {
+    listenRequest++;
+    closeListenMenu();
     const stopBtn = findActiveTtsStopButton();
     if (stopBtn) clickControl(stopBtn);
     document.querySelectorAll('audio').forEach((a) => {
@@ -844,173 +855,79 @@
     });
   };
 
+  const listenLabel = /^(listen(?: to (?:this )?(?:response|reply))?|read aloud)$/i;
+  const responseFooterSelector = '.response-container-footer, message-actions, tts-control, .buttons-container-v2';
+  const moreButtonSelector = '[data-test-id="more-menu-button"], [aria-label="Show more options" i], [aria-label="More options" i]';
+  const usableControl = el => el.getClientRects().length > 0 && !isDisabledControl(el);
+  const listenButton = el => {
+    const button = el.matches('button, [role="button"]')
+      ? el : el.querySelector('button') || el.shadowRoot?.querySelector('button');
+    return button && usableControl(button) ? button : null;
+  };
+
   const startOfficialListen = async (turnIndex) => {
     stopOfficialListen();
-    await sleep(60);
+    const request = listenRequest;
+    const path = location.pathname;
+    const current = () => listenRequest === request && location.pathname === path;
+    if (!Number.isInteger(turnIndex) || turnIndex < 0) return 'Reply not found.';
+    if (probingThinking) await wait(() => !current() || !probingThinking, 1500);
+    if (!current()) return '';
 
-    const getContainer = () => {
-      const containers = [...document.querySelectorAll('.conversation-container')];
-      if (!containers.length) return null;
-      if (typeof turnIndex === 'number' && turnIndex >= 0 && turnIndex < containers.length) {
-        return containers[turnIndex];
+    // Use the same turn order as the overlay transcript. Never substitute the latest reply.
+    const turn = document.querySelectorAll('.conversation-container')[turnIndex];
+    if (!turn) return 'Reply not found.';
+    let revealedFooter = null;
+    const action = await wait(() => {
+      if (!current() || !turn.isConnected) return true;
+      const reply = turn.querySelector('model-response');
+      if (!reply) return null;
+      const footer = reply.querySelector(responseFooterSelector) || turn.querySelector(responseFooterSelector);
+      const target = footer || reply;
+      if (target !== revealedFooter) {
+        // Center the footer's defer anchor, not the bottom of the entire reply.
+        // A long reply can otherwise place the deferred actions behind the composer.
+        target.scrollIntoView({ block: footer ? 'center' : 'end', behavior: 'instant' });
+        target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        revealedFooter = target;
       }
-      return containers[containers.length - 1];
-    };
+      if (!footer) return null;
+      for (const el of footer.querySelectorAll('button, gem-icon-button, [role="button"]')) {
+        const button = listenButton(el);
+        if (button && listenLabel.test((button.getAttribute('aria-label') || '').trim())) return { button, direct: true };
+      }
+      for (const el of footer.querySelectorAll(moreButtonSelector)) {
+        const button = listenButton(el);
+        if (button) return { button, direct: false };
+      }
+      return null;
+    }, 6000);
+    if (!current()) return '';
+    if (!action?.button) return 'Gemini’s Listen controls are unavailable for this reply.';
 
-    const container = await wait(getContainer, 5000);
-    if (!container) return 'Reply not found.';
-    const modelEl = container.querySelector('model-response') || container;
-
-    // Bring the reply into the backing viewport so Angular @defer(on viewport) hydrates message-actions
-    modelEl.scrollIntoView({ block: 'end' });
-    modelEl.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-    modelEl.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    container.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-
-    // 1. If Gemini already renders a direct Listen button on this reply, click it
-    const directListen = queryAllDeep(modelEl, 'tts-control button, tts-control gem-icon-button, button[aria-label], gem-icon-button[aria-label]').find((btn) => {
-      if (!btn.getClientRects().length || isDisabledControl(btn)) return false;
-      const innerLabel = btn.shadowRoot?.querySelector('button')?.getAttribute('aria-label') || '';
-      const label = (btn.getAttribute('aria-label') || innerLabel || '').trim();
-      return /^listen$/i.test(label) || /^read aloud$/i.test(label);
-    });
-    if (directListen) {
-      clickControl(directListen);
+    const { button, direct } = action;
+    button.click();
+    if (direct) return '';
+    openListenMenu = button;
+    try {
+      const item = await wait(() => {
+        if (!current() || !button.isConnected) return true;
+        const menu = listenMenuFor(button);
+        if (!menu?.getClientRects().length) return null;
+        return [...menu.querySelectorAll('[role="menuitem"], gem-menu-item')].find(el => {
+          if (!usableControl(el)) return false;
+          const label = el.getAttribute('aria-label') || el.querySelector('.label')?.textContent || el.textContent;
+          return listenLabel.test(label.trim());
+        });
+      }, 3000);
+      if (!current()) return '';
+      if (!item?.click) return 'Gemini doesn’t offer Listen for this reply.';
+      openListenMenu = null; // Gemini dismisses the menu when an item is selected.
+      item.click();
       return '';
+    } finally {
+      if (listenRequest === request) closeListenMenu();
     }
-
-    // 2. Otherwise open the 3-dot More menu on this specific reply and click official "Listen"
-    const isIconOnlyActionButton = (el) => {
-      if (!el) return false;
-      const r = el.getBoundingClientRect();
-      if (r.width > 64 || r.height > 64) return false;
-      const clone = el.cloneNode(true);
-      clone.querySelectorAll?.('mat-icon, svg, .cdk-visually-hidden, .sr-only').forEach(n => n.remove());
-      const visibleText = (clone.textContent || '').replace(/\s+/g, ' ').trim();
-      return visibleText.length === 0;
-    };
-
-    const findMoreButton = () => {
-      // Search strictly inside this turn's own container so mismatched global action bar indices never trigger another turn
-      const turnActionBar = container.querySelector('message-actions, .buttons-container-v2') || null;
-      const searchRoots = [turnActionBar, modelEl].filter(Boolean);
-      const seenSet = new Set();
-      const allControls = [];
-      for (const root of searchRoots) {
-        for (const el of queryAllDeep(root, 'gem-icon-button, button, [role="button"]')) {
-          if (seenSet.has(el)) continue;
-          seenSet.add(el);
-          if (isDisabledControl(el)) continue;
-          if (el.closest?.('user-query, code-block, .source-inline-chip-container, sources-carousel, [class*="suggest"], [class*="follow-up"], [class*="followup"], [class*="related-quer"], mat-chip, mat-chip-option')) continue;
-          allControls.push(el);
-        }
-      }
-
-      const readMeta = (el) => {
-        const innerBtn = el.shadowRoot?.querySelector('button');
-        const aria = (el.getAttribute('aria-label') || innerBtn?.getAttribute('aria-label') || '').toLowerCase();
-        const hasPopup = (el.getAttribute('aria-haspopup') || innerBtn?.getAttribute('aria-haspopup') || '').toLowerCase();
-        const testId = (el.getAttribute('data-test-id') || innerBtn?.getAttribute('data-test-id') || '').toLowerCase();
-        const tooltip = (el.getAttribute('mattooltip') || el.getAttribute('title') || innerBtn?.getAttribute('title') || '').toLowerCase();
-        const iconEl = el.querySelector('mat-icon') || el.shadowRoot?.querySelector('mat-icon');
-        const iconText = (iconEl?.textContent || '').trim().toLowerCase();
-        const fontIcon = (iconEl?.getAttribute('fonticon') || '').toLowerCase();
-        return { aria, hasPopup, testId, tooltip, iconText, fontIcon };
-      };
-
-      // Priority A: explicit "more" / menu icon button
-      const explicit = allControls.find((el) => {
-        if (!isIconOnlyActionButton(el)) return false;
-        const m = readMeta(el);
-        return m.testId.includes('more')
-          || m.aria.includes('more')
-          || m.aria.includes('options')
-          || m.tooltip.includes('more')
-          || m.iconText === 'more_vert'
-          || m.iconText === 'more_horiz'
-          || m.fontIcon === 'more_vert'
-          || m.fontIcon === 'more_horiz';
-      });
-      if (explicit) return explicit;
-
-      // Priority B: direct mat-icon lookup for more_vert / more_horiz inside this reply
-      for (const root of searchRoots) {
-        for (const icon of queryAllDeep(root, 'mat-icon')) {
-          if (icon.closest?.('user-query, code-block, [class*="suggest"], [class*="follow-up"], [class*="followup"]')) continue;
-          const t = (icon.textContent || '').trim().toLowerCase();
-          const f = (icon.getAttribute('fonticon') || '').toLowerCase();
-          if (t === 'more_vert' || t === 'more_horiz' || f === 'more_vert' || f === 'more_horiz') {
-            const clickable = icon.closest('button, gem-icon-button, [role="button"]') || icon;
-            if (!isDisabledControl(clickable) && isIconOnlyActionButton(clickable)) return clickable;
-          }
-        }
-      }
-
-      // Priority C: compact icon-only aria-haspopup="menu" button
-      const popupTrigger = allControls.find((el) => {
-        if (!isIconOnlyActionButton(el)) return false;
-        const m = readMeta(el);
-        return m.hasPopup === 'menu';
-      });
-      if (popupTrigger) return popupTrigger;
-
-      // Priority D: last compact icon-only control inside the reply's dedicated message-actions bar (👍 👎 ↻ 📋 ⋯)
-      // Requires >= 2 icon buttons so we wait for Angular hydration and NEVER click a suggested follow-up chip!
-      if (turnActionBar) {
-        const barControls = queryAllDeep(turnActionBar, 'gem-icon-button, button, [role="button"]')
-          .filter(el => !isDisabledControl(el) && isIconOnlyActionButton(el));
-        if (barControls.length >= 2) return barControls[barControls.length - 1];
-      }
-
-      return null;
-    };
-
-    const moreBtn = await wait(findMoreButton, 4000);
-    if (!moreBtn) {
-      const diag = queryAllDeep(container, 'button, gem-icon-button, [role="button"]')
-        .map(el => `${el.tagName.toLowerCase()}[${el.getAttribute('aria-label') || el.getAttribute('data-test-id') || ''}]`)
-        .slice(0, 6)
-        .join(', ');
-      return `Listen menu unavailable (${diag || 'no buttons in turn'}).`;
-    }
-
-    clickControl(moreBtn);
-
-    const findListenMenuItem = () => {
-      const roots = [
-        ...document.querySelectorAll('.cdk-overlay-pane, [role="menu"], gem-menu, .mat-mdc-menu-panel'),
-        ...(() => { try { return [...document.querySelectorAll('[popover]:popover-open')]; } catch (_) { return []; } })(),
-      ];
-      const searchIn = roots.length ? roots : [document];
-      for (const root of searchIn) {
-        const items = queryAllDeep(root, '[role="menuitem"], gem-menu-item, button, a, .mat-mdc-menu-item');
-        for (const item of items) {
-          if (item === moreBtn || item.closest?.('user-query')) continue;
-          const r = item.getBoundingClientRect();
-          if (!r.width || !r.height || isDisabledControl(item)) continue;
-          const clone = item.cloneNode(true);
-          clone.querySelectorAll?.('mat-icon, svg, .cdk-visually-hidden').forEach(n => n.remove());
-          const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
-          const innerAria = item.shadowRoot?.querySelector('button')?.getAttribute('aria-label') || '';
-          const aria = (item.getAttribute('aria-label') || innerAria || '').trim();
-          if (/^listen$/i.test(text) || /^listen$/i.test(aria) || /^read aloud$/i.test(text)) {
-            return item;
-          }
-        }
-      }
-      return null;
-    };
-
-    const listenItem = await wait(findListenMenuItem, 3000);
-    if (!listenItem) {
-      const esc = () => new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true });
-      moreBtn.dispatchEvent(esc());
-      document.dispatchEvent(esc());
-      return 'Listen option is unavailable for this reply.';
-    }
-
-    clickControl(listenItem);
-    return '';
   };
 
   let isOverlayActive = false;
@@ -1320,7 +1237,6 @@
       busyWithAction = true;
       updateObservationMode();
       try {
-        if (probingThinking) await wait(() => !probingThinking, 1500);
         const err = await startOfficialListen(payload?.turnIndex);
         setTimeout(() => pushState(true), 200);
         return err;
