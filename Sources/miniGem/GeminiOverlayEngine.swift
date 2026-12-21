@@ -17,6 +17,7 @@ struct OverlayMessage: Identifiable, Equatable {
     var hasAttachment: Bool
     var isStreaming: Bool
     var isThinking: Bool
+    var canEdit = false
 
     static func == (lhs: OverlayMessage, rhs: OverlayMessage) -> Bool {
         lhs.id == rhs.id
@@ -27,6 +28,7 @@ struct OverlayMessage: Identifiable, Equatable {
             && lhs.hasAttachment == rhs.hasAttachment
             && lhs.isStreaming == rhs.isStreaming
             && lhs.isThinking == rhs.isThinking
+            && lhs.canEdit == rhs.canEdit
     }
 }
 
@@ -35,6 +37,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     @Published private(set) var messages: [OverlayMessage] = []
     @Published private(set) var isReady = false
     @Published private(set) var isGenerating = false
+    @Published private(set) var isApplyingPromptEdit = false
     @Published private(set) var signedOut = false
     @Published private(set) var modelName = ""
     @Published private(set) var conversationURL: URL?
@@ -134,7 +137,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     func setOverlayActive(_ active: Bool) {
         overlayVisible = active
         guard hasLoadedOnce else { return }
-        let keepRunning = active || isGenerating || speakingMessageID != nil || isUploadingImage
+        let keepRunning = active || isGenerating || isApplyingPromptEdit || speakingMessageID != nil || isUploadingImage
         Task { [weak self] in
             _ = try? await self?.callBridge("set-active", payload: keepRunning)
         }
@@ -144,6 +147,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         stopListening()
         preUploadTask?.cancel()
         sendTask?.cancel()
+        isApplyingPromptEdit = false
         autoListenTask?.cancel()
         pendingAutoListenTurnIndex = nil
         awaitingFirstStreamResponse = false
@@ -166,6 +170,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         stopListening()
         preUploadTask?.cancel()
         sendTask?.cancel()
+        isApplyingPromptEdit = false
         autoListenTask?.cancel()
         pendingAutoListenTurnIndex = nil
         errorBanner = nil
@@ -219,7 +224,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func send(prompt rawText: String, autoSpeakReply: Bool = false) {
-        guard !isGenerating else { return }
+        guard !isGenerating, !isApplyingPromptEdit else { return }
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let imageToSend = pendingImage
         let thumbnailToSend = pendingImageThumbnail
@@ -311,6 +316,45 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 self.rollbackOptimisticTurn(userIndex: userIndex, restoredImage: imageToSend)
                 self.errorBanner = "Couldn’t reach Gemini: \(error.localizedDescription)"
             }
+        }
+    }
+
+    func editPrompt(_ message: OverlayMessage, text rawText: String, onSuccess: @escaping () -> Void) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isGenerating, !isApplyingPromptEdit, !text.isEmpty, text != message.text else { return }
+        guard messages.contains(where: { $0.id == message.id && $0.canEdit && $0.text == message.text }) else {
+            errorBanner = "That prompt is no longer available to edit."
+            return
+        }
+
+        stopListening()
+        autoListenTask?.cancel()
+        pendingAutoListenTurnIndex = nil
+        errorBanner = nil
+        isApplyingPromptEdit = true
+        sendTask = Task { [weak self] in
+            guard let self else { return }
+            let result: String
+            do {
+                result = try await self.callBridge("edit-prompt", payload: [
+                    "turnIndex": message.turnIndex, "originalText": message.text, "text": text,
+                ])
+            } catch {
+                result = "Couldn’t update the prompt: \(error.localizedDescription)"
+            }
+            guard !Task.isCancelled else { return }
+            if result.isEmpty {
+                // Gemini may discard subsequent turns and reuse their indices.
+                self.pendingUserTexts = self.pendingUserTexts.filter { $0.key < message.turnIndex }
+                self.pendingUserThumbnails = self.pendingUserThumbnails.filter { $0.key <= message.turnIndex }
+                self.isGenerating = true
+                onSuccess()
+            } else {
+                self.errorBanner = result
+            }
+            self.isApplyingPromptEdit = false
+            _ = try? await self.callBridge("snapshot")
+            self.syncBridgeIdleState()
         }
     }
 
@@ -446,7 +490,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     private func syncBridgeIdleState() {
-        guard !overlayVisible && !isGenerating && speakingMessageID == nil && !isUploadingImage else { return }
+        guard !overlayVisible && !isGenerating && !isApplyingPromptEdit && speakingMessageID == nil && !isUploadingImage else { return }
         Task { [weak self] in
             _ = try? await self?.callBridge("set-active", payload: false)
         }
@@ -523,7 +567,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 thumbnail: nil,
                 hasAttachment: hasAttachment,
                 isStreaming: isStreaming,
-                isThinking: isThinking
+                isThinking: isThinking,
+                canEdit: t["canEdit"] as? Bool ?? false
             ))
         }
 
@@ -556,6 +601,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         if !isNewChat, let url = URL(string: urlString), url.host == home.host, self.conversationURL != url {
             self.conversationURL = url
         }
+        guard !isApplyingPromptEdit else { return }
 
         // Attach pre-decoded local thumbnails & fallback prompt text onto matching user turns
         var userCounter = 0
@@ -661,7 +707,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 await self.uploadImageToComposer(image)
             }
         }
-        let keepRunning = overlayVisible || isGenerating || speakingMessageID != nil || isUploadingImage
+        let keepRunning = overlayVisible || isGenerating || isApplyingPromptEdit || speakingMessageID != nil || isUploadingImage
         Task { [weak self] in
             _ = try? await self?.callBridge("set-active", payload: keepRunning)
             _ = try? await self?.callBridge("snapshot")

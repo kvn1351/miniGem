@@ -7,6 +7,8 @@ final class QuickOverlayController: ObservableObject {
     let speech = SpeechInputController()
 
     @Published var draftText = ""
+    @Published var editedText = ""
+    @Published private(set) var editingPrompt: OverlayMessage?
     @Published var isDarkMode = true
     @Published var isPanelVisible = false
     @Published var isDraggingImage = false
@@ -60,18 +62,24 @@ final class QuickOverlayController: ObservableObject {
             guard let self else { return }
             if self.speech.isListening {
                 self.speech.stop()
+            } else if self.editingPrompt != nil {
+                self.cancelPromptEdit()
             } else {
                 self.hide()
             }
         }
         panel.onPasteImage = { [weak self] image in
             guard let self else { return false }
-            self.engine.attachImage(image)
+            self.attachImage(image)
             return true
         }
         panel.onPasteText = { [weak self] text in
-            guard let self else { return }
-            self.draftText += text
+            guard let self, !self.engine.isApplyingPromptEdit else { return }
+            if self.editingPrompt != nil {
+                self.editedText += text
+            } else {
+                self.draftText += text
+            }
             self.focusTrigger += 1
         }
         panel.onNewChatShortcut = { [weak self] in
@@ -154,6 +162,10 @@ final class QuickOverlayController: ObservableObject {
     }
 
     func attachImage(_ image: ComposerImage) {
+        guard editingPrompt == nil else {
+            engine.errorBanner = "Finish editing the prompt before attaching an image."
+            return
+        }
         engine.attachImage(image)
         focusTrigger += 1
     }
@@ -193,6 +205,7 @@ final class QuickOverlayController: ObservableObject {
         speech.stop()
         engine.stopListening()
         draftText = ""
+        resetPromptEdit()
         usedVoiceForDraft = false
         engine.startNewChat(with: image)
         rememberPreviousApp()
@@ -225,6 +238,7 @@ final class QuickOverlayController: ObservableObject {
         speech.stop()
         engine.stopListening()
         draftText = ""
+        resetPromptEdit()
         usedVoiceForDraft = false
         engine.startNewChat(with: nil)
         focusTrigger += 1
@@ -239,8 +253,39 @@ final class QuickOverlayController: ObservableObject {
         focusTrigger += 1
     }
 
+    func beginPromptEdit(_ message: OverlayMessage) {
+        guard message.canEdit, !engine.isGenerating, !engine.isApplyingPromptEdit, !engine.isUploadingImage else { return }
+        speech.stop()
+        engine.errorBanner = nil
+        editedText = message.text
+        editingPrompt = message
+        composerID = UUID()
+        focusTrigger += 1
+    }
+
+    func cancelPromptEdit() {
+        guard !engine.isApplyingPromptEdit else { return }
+        engine.errorBanner = nil
+        resetPromptEdit()
+        focusTrigger += 1
+    }
+
+    private func resetPromptEdit() {
+        editingPrompt = nil
+        editedText = ""
+        composerID = UUID()
+    }
+
     func submit() {
-        guard !engine.isGenerating else { return }
+        guard !engine.isGenerating, !engine.isApplyingPromptEdit else { return }
+        if let message = editingPrompt {
+            engine.editPrompt(message, text: editedText) { [weak self] in
+                guard let self else { return }
+                self.resetPromptEdit()
+                self.focusTrigger += 1
+            }
+            return
+        }
         let shouldAutoSpeak = usedVoiceForDraft || speech.isListening
         if speech.isListening {
             speech.stop()
@@ -358,7 +403,8 @@ private struct QuickOverlayHostView: View {
         QuickOverlayView(
             engine: controller.engine,
             speech: controller.speech,
-            draftText: $controller.draftText,
+            draftText: controller.editingPrompt == nil ? $controller.draftText : $controller.editedText,
+            editingPrompt: controller.editingPrompt,
             focusTrigger: controller.currentFocusTrigger,
             composerID: controller.currentComposerID,
             isDarkMode: controller.isDarkMode,
@@ -366,6 +412,8 @@ private struct QuickOverlayHostView: View {
             isDraggingImage: controller.isDraggingImage,
             themeShortcutHint: controller.themeShortcutHint,
             onSubmit: { controller.submit() },
+            onBeginPromptEdit: { controller.beginPromptEdit($0) },
+            onCancelPromptEdit: { controller.cancelPromptEdit() },
             onToggleVoice: { controller.toggleVoice() },
             onToggleListen: { msg in controller.engine.toggleListen(for: msg) },
             onNewChat: { controller.startNewChat() },

@@ -25,6 +25,8 @@ struct QuickOverlayView: View {
     @ObservedObject var speech: SpeechInputController
     @Binding var draftText: String
 
+    let editingPrompt: OverlayMessage?
+
     let focusTrigger: Int
     let composerID: UUID
     let isDarkMode: Bool
@@ -32,6 +34,8 @@ struct QuickOverlayView: View {
     let isDraggingImage: Bool
     let themeShortcutHint: String?
     let onSubmit: () -> Void
+    let onBeginPromptEdit: (OverlayMessage) -> Void
+    let onCancelPromptEdit: () -> Void
     let onToggleVoice: () -> Void
     let onToggleListen: (OverlayMessage) -> Void
     let onNewChat: () -> Void
@@ -55,7 +59,11 @@ struct QuickOverlayView: View {
     }
 
     private var canSend: Bool {
-        !engine.isGenerating && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || engine.pendingImage != nil)
+        if let editingPrompt {
+            let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !engine.isGenerating && !engine.isApplyingPromptEdit && !text.isEmpty && text != editingPrompt.text
+        }
+        return !engine.isGenerating && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachment)
     }
 
     private var estimatedComposerLines: Int {
@@ -117,7 +125,9 @@ struct QuickOverlayView: View {
                     errorPill(error)
                 }
 
-                if let image = engine.pendingImage {
+                if editingPrompt != nil {
+                    editBanner
+                } else if let image = engine.pendingImage {
                     attachmentStrip(image)
                 }
 
@@ -276,8 +286,17 @@ struct QuickOverlayView: View {
     @ViewBuilder
     private func messageRow(_ msg: OverlayMessage) -> some View {
         if msg.role == .user {
-            HStack {
-                Spacer(minLength: 48)
+            HStack(alignment: .bottom, spacing: 8) {
+                Spacer(minLength: 40)
+                if msg.canEdit && editingPrompt == nil {
+                    HeaderIconButton(
+                        title: "Edit Prompt",
+                        systemImage: "pencil",
+                        helpText: "Edit and resend this prompt",
+                        action: { onBeginPromptEdit(msg) }
+                    )
+                    .disabled(engine.isGenerating || engine.isUploadingImage)
+                }
                 VStack(alignment: .trailing, spacing: 8) {
                     if let nsImage = msg.thumbnail {
                         Image(nsImage: nsImage)
@@ -374,6 +393,20 @@ struct QuickOverlayView: View {
     }
 
     // MARK: - Banners & Attachment Strip
+
+    private var editBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "pencil")
+            Text("Editing prompt · Resending replaces later replies")
+            Spacer()
+            Button("Cancel", action: onCancelPromptEdit)
+                .disabled(engine.isApplyingPromptEdit)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 18)
+        .padding(.top, 10)
+    }
 
     private var signInBanner: some View {
         HStack(spacing: 10) {
@@ -501,20 +534,22 @@ struct QuickOverlayView: View {
 
             OverlayComposer(
                 text: $draftText,
-                placeholder: speech.isListening ? "Listening…"
+                placeholder: speech.isListening ? "Listening…" : editingPrompt != nil ? "Edit prompt…"
                     : hasThread ? "Ask a follow-up…" : hasAttachment ? "Ask about this screenshot…" : "Ask Gemini anything…",
                 focusTrigger: focusTrigger,
                 isVisible: isPanelVisible,
-                isEditable: true,
+                isEditable: !engine.isApplyingPromptEdit,
                 onSubmit: onSubmit
             )
             .id(composerID)
             .frame(height: CGFloat(estimatedComposerLines) * 25)
 
-            micButton
+            if editingPrompt == nil {
+                micButton
+            }
 
             // Send / Stop Button
-            if engine.isGenerating {
+            if engine.isGenerating && editingPrompt == nil {
                 Button(action: { engine.stopGenerating() }) {
                     ZStack {
                         Circle()
@@ -548,7 +583,8 @@ struct QuickOverlayView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
-                .help("Send (Return)")
+                .accessibilityLabel(editingPrompt == nil ? "Send" : "Update prompt")
+                .help(editingPrompt == nil ? "Send (Return)" : "Update prompt (Return)")
             }
         }
         .padding(.horizontal, 18)

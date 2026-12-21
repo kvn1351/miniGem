@@ -7,9 +7,10 @@
   globalThis.__miniGemOverlayInstalled = true;
 
   const isNewChat = () => /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(location.pathname);
-  const editor = () => document.querySelector(
+  const editor = (root = document) => root.querySelector(
     'rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], [aria-label="Enter a prompt for Gemini"], [aria-label*="Ask Gemini" i][contenteditable="true"], div[role="textbox"][contenteditable="true"]'
   );
+  const editPromptSelector = '[data-test-id="prompt-edit-button"], button[aria-label="Edit prompt" i]';
   const previews = () => [...document.querySelectorAll('uploader-file-preview')];
   const imageInput = () =>
     document.querySelector('input[type="file"][accept*="image/"]:not([capture]):enabled')
@@ -653,8 +654,7 @@
       .filter(el => !el.closest('.cdk-visually-hidden, .sr-only, .visually-hidden'));
     if (lineNodes.length) {
       const joined = lineNodes
-        .map(n => (n.textContent || '').replace(/\u00a0/g, ' ').trim())
-        .filter(Boolean)
+        .map(n => (n.textContent || '').replace(/\u00a0/g, ' '))
         .join('\n')
         .trim();
       if (joined) return joined;
@@ -692,11 +692,11 @@
   const turnMarkdownCache = new WeakMap();
 
   const extractUserTextCached = (userEl) => {
-    const rawLen = (userEl.textContent || '').length;
+    const raw = userEl.textContent || '';
     const cached = userTextCache.get(userEl);
-    if (cached && cached.rawLen === rawLen) return cached.text;
+    if (cached && cached.raw === raw) return cached.text;
     const text = extractUserText(userEl);
-    userTextCache.set(userEl, { rawLen, text });
+    userTextCache.set(userEl, { raw, text });
     return text;
   };
 
@@ -735,6 +735,7 @@
             role: 'user',
             text: userText,
             hasAttachment,
+            canEdit: Boolean(userEl.querySelector(editPromptSelector)),
             isStreaming: false,
             isThinking: false,
           });
@@ -1200,6 +1201,40 @@
     box.dispatchEvent(new Event('change', { bubbles: true }));
   };
 
+  const editPrompt = async ({ turnIndex, originalText, text }) => {
+    const path = location.pathname;
+    const user = document.querySelectorAll('.conversation-container')[turnIndex]?.querySelector('user-query');
+    if (!user || extractUserTextCached(user) !== originalText) return 'That prompt is no longer available to edit.';
+    if (stopButton() || document.querySelector('pending-request.conversation-container')) {
+      return 'Wait for Gemini to finish responding before editing a prompt.';
+    }
+    const current = () => user.isConnected && location.pathname === path;
+    const action = label => [...user.querySelectorAll('button')]
+      .find(button => button.textContent.trim() === label && usableControl(button));
+
+    user.scrollIntoView({ block: 'center', behavior: 'instant' });
+    user.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    const edit = await wait(() => {
+      const control = user.querySelector(editPromptSelector);
+      if (!current()) return true;
+      return control && listenButton(control);
+    }, 3000);
+    if (!current() || !edit?.click) return 'Gemini doesn’t offer Edit for this prompt.';
+    edit.click();
+    try {
+      const box = await wait(() => !current() || editor(user), 3000);
+      if (!current() || !box?.focus) return 'Gemini’s prompt editor didn’t open.';
+      setPromptText(box, text);
+      const update = await wait(() => !current() || action('Update'), 3000);
+      if (!current() || !update?.click) return 'Gemini didn’t accept the edited text.';
+      update.click();
+      if (!await wait(() => !box.isConnected, 6000)) return 'Gemini didn’t submit the edit. Try again.';
+      return '';
+    } finally {
+      if (current() && editor(user)) action('Cancel')?.click();
+    }
+  };
+
   globalThis.miniGemOverlay = async (action, payload) => {
     if (action === 'set-active') {
       isOverlayActive = Boolean(payload);
@@ -1250,6 +1285,16 @@
       pushState(true);
       updateObservationMode();
       return '';
+    }
+    if (action === 'edit-prompt') {
+      busyWithAction = true;
+      updateObservationMode();
+      try {
+        return await editPrompt(payload);
+      } finally {
+        busyWithAction = false;
+        updateObservationMode();
+      }
     }
     if (action === 'send') {
       busyWithAction = true;
