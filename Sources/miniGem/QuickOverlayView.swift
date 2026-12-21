@@ -42,7 +42,6 @@ struct QuickOverlayView: View {
     let onClose: () -> Void
     let onHeightChange: (CGFloat) -> Void
 
-    @FocusState private var isInputFocused: Bool
     @StateObject private var copyStore = MessageCopyStore()
     @Environment(\.colorScheme) private var colorScheme
 
@@ -175,17 +174,9 @@ struct QuickOverlayView: View {
         .animation(.easeOut(duration: 0.15), value: isDraggingImage)
         .onAppear {
             onHeightChange(targetHeight)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                if isPanelVisible { isInputFocused = true }
-            }
         }
         .onChange(of: targetHeight) { _, newValue in
             onHeightChange(newValue)
-        }
-        .onChange(of: focusTrigger) { _, _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-                if isPanelVisible { isInputFocused = true }
-            }
         }
     }
 
@@ -508,51 +499,19 @@ struct QuickOverlayView: View {
                     .frame(width: 28)
             }
 
-            // Prompt input field (21pt triggers Apple's optical SF Pro Display metrics, matching Spotlight)
-            TextField(
-                speech.isListening
-                    ? "Listening…"
-                    : (hasThread ? "Ask a follow-up…" : (hasAttachment ? "Ask about this screenshot…" : "Ask Gemini anything…")),
+            OverlayComposer(
                 text: $draftText,
-                axis: .vertical
+                placeholder: speech.isListening ? "Listening…"
+                    : hasThread ? "Ask a follow-up…" : hasAttachment ? "Ask about this screenshot…" : "Ask Gemini anything…",
+                focusTrigger: focusTrigger,
+                isVisible: isPanelVisible,
+                isEditable: true,
+                onSubmit: onSubmit
             )
             .id(composerID)
-            .textFieldStyle(.plain)
-            .font(.system(size: 21, weight: .regular))
-            .lineLimit(1...4)
-            .focused($isInputFocused)
-            .onSubmit {
-                if !NSEvent.modifierFlags.contains(.shift) && !engine.isGenerating {
-                    onSubmit()
-                }
-            }
+            .frame(height: CGFloat(estimatedComposerLines) * 25)
 
-            // Mic Button (optional voice input with Siri glow)
-            Button {
-                onToggleVoice()
-                isInputFocused = true
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(
-                            speech.isListening
-                                ? AnyShapeStyle(
-                                    LinearGradient(
-                                        colors: [Color(red: 0.25, green: 0.72, blue: 1.0), Color(red: 0.86, green: 0.36, blue: 0.84)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                : AnyShapeStyle(composerButtonFill)
-                        )
-                        .frame(width: 32, height: 32)
-                    Image(systemName: speech.isListening ? "mic.fill" : "mic")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(speech.isListening ? Color.white : Color.primary.opacity(0.86))
-                }
-            }
-            .buttonStyle(.plain)
-            .help(speech.isListening ? "Stop voice input" : "Speak your prompt")
+            micButton
 
             // Send / Stop Button
             if engine.isGenerating {
@@ -595,6 +554,31 @@ struct QuickOverlayView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .animation(.spring(response: 0.26, dampingFraction: 0.84), value: speech.isListening)
+    }
+
+    private var micButton: some View {
+        Button(action: onToggleVoice) {
+            ZStack {
+                Circle()
+                    .fill(
+                        speech.isListening
+                            ? AnyShapeStyle(
+                                LinearGradient(
+                                    colors: [Color(red: 0.25, green: 0.72, blue: 1.0), Color(red: 0.86, green: 0.36, blue: 0.84)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            : AnyShapeStyle(composerButtonFill)
+                    )
+                    .frame(width: 32, height: 32)
+                Image(systemName: speech.isListening ? "mic.fill" : "mic")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(speech.isListening ? Color.white : Color.primary.opacity(0.86))
+            }
+        }
+        .buttonStyle(.plain)
+        .help(speech.isListening ? "Stop voice input" : "Speak your prompt")
     }
 }
 

@@ -236,6 +236,7 @@ final class QuickOverlayController: ObservableObject {
             usedVoiceForDraft = true
         }
         speech.toggle(currentText: draftText)
+        focusTrigger += 1
     }
 
     func submit() {
@@ -247,12 +248,9 @@ final class QuickOverlayController: ObservableObject {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || engine.pendingImage != nil else { return }
 
-        // Clear synchronously and reset composerID so macOS NSTextField never leaves submitted text selected
+        // Recreate the native editor to clear the previous prompt's selection and undo state.
         draftText = ""
         usedVoiceForDraft = false
-        if let editor = panel.firstResponder as? NSText {
-            editor.string = ""
-        }
         composerID = UUID()
         engine.send(prompt: text, autoSpeakReply: shouldAutoSpeak)
         focusTrigger += 1
