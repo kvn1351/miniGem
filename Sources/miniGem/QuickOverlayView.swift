@@ -221,39 +221,33 @@ struct QuickOverlayView: View {
 
             Spacer()
 
-            HeaderPillButton(
-                title: "New",
+            HeaderIconButton(
+                title: "New Chat",
                 systemImage: "plus",
                 helpText: "New Chat (⌘N)",
                 action: onNewChat
             )
 
-            HeaderPillButton(
+            HeaderIconButton(
                 title: "Open in Gemini",
                 systemImage: "arrow.up.right.square",
                 helpText: "Continue this thread in full Gemini (⌘O)",
                 action: onOpenInMain
             )
 
-            Button(action: onToggleTheme) {
-                Image(systemName: isDarkMode ? "sun.max" : "moon")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(.primary.opacity(0.07), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help((isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode") + themeTipSuffix)
+            HeaderIconButton(
+                title: isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode",
+                systemImage: isDarkMode ? "sun.max" : "moon",
+                helpText: (isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode") + themeTipSuffix,
+                action: onToggleTheme
+            )
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(.primary.opacity(0.07), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss (Esc)")
+            HeaderIconButton(
+                title: "Dismiss",
+                systemImage: "xmark",
+                helpText: "Dismiss (Esc)",
+                action: onClose
+            )
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -619,7 +613,7 @@ struct QuickOverlayView: View {
     }
 }
 
-private struct HeaderPillButton: View {
+private struct HeaderIconButton: View {
     let title: String
     let systemImage: String
     let helpText: String
@@ -627,18 +621,15 @@ private struct HeaderPillButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(.primary.opacity(0.82))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
-            .background(.primary.opacity(0.07), in: Capsule())
+            Image(systemName: systemImage)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .background(.primary.opacity(0.07), in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
         .help(helpText)
     }
 }
