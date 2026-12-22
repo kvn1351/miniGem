@@ -776,6 +776,7 @@
     const visit = (node) => {
       if (!node || seen.has(node)) return;
       seen.add(node);
+      if (node.shadowRoot) visit(node.shadowRoot);
       if (node.querySelectorAll) {
         for (const el of node.querySelectorAll(selector)) {
           if (!seen.has(el)) {
@@ -836,11 +837,18 @@
 
   let listenRequest = 0;
   let openListenMenu = null;
-  const listenMenuFor = button => document.getElementById(button.getAttribute('aria-controls') || '');
+  const visibleMenus = () => [...document.querySelectorAll('[role="menu"], .mat-mdc-menu-panel, gem-menu')]
+    .filter(menu => menu.getClientRects().length);
   const closeListenMenu = () => {
-    const button = openListenMenu;
+    const pending = openListenMenu;
     openListenMenu = null;
-    if (button?.isConnected && button.getAttribute('aria-expanded') === 'true') button.click();
+    if (!pending) return;
+    const { button, previous } = pending;
+    if (button.isConnected && button.getAttribute('aria-expanded') === 'true') button.click();
+    else {
+      const menu = visibleMenus().find(el => !previous.has(el));
+      menu?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    }
   };
 
   const stopOfficialListen = () => {
@@ -856,7 +864,9 @@
     });
   };
 
-  const listenLabel = /^(listen(?: to (?:this )?(?:response|reply))?|read aloud)$/i;
+  const listenLabel = /^(?:listen|read aloud|resume listening)(?: to (?:this )?(?:response|reply|answer))?$/i;
+  const isListen = el => [el.getAttribute('aria-label'), el.title, el.querySelector('.label')?.textContent, el.textContent]
+    .some(label => label && listenLabel.test(label.trim()));
   const responseFooterSelector = '.response-container-footer, message-actions, tts-control, .buttons-container-v2';
   const moreButtonSelector = '[data-test-id="more-menu-button"], [aria-label="Show more options" i], [aria-label="More options" i]';
   const usableControl = el => el.getClientRects().length > 0 && !isDisabledControl(el);
@@ -869,66 +879,81 @@
   const startOfficialListen = async (turnIndex) => {
     stopOfficialListen();
     const request = listenRequest;
-    const path = location.pathname;
-    const current = () => listenRequest === request && location.pathname === path;
+    let path = location.pathname;
+    let awaitingRoute = isNewChat();
+    const current = () => {
+      if (request !== listenRequest) return false;
+      // The first streaming response assigns a conversation URL in place.
+      if (awaitingRoute && !isNewChat()) {
+        path = location.pathname;
+        awaitingRoute = false;
+      }
+      return location.pathname === path;
+    };
     if (!Number.isInteger(turnIndex) || turnIndex < 0) return 'Reply not found.';
     if (probingThinking) await wait(() => !current() || !probingThinking, 1500);
     if (!current()) return '';
 
     // Use the same turn order as the overlay transcript. Never substitute the latest reply.
-    const turn = document.querySelectorAll('.conversation-container')[turnIndex];
-    if (!turn) return 'Reply not found.';
-    let revealedFooter = null;
-    const action = await wait(() => {
-      if (!current() || !turn.isConnected) return true;
-      const reply = turn.querySelector('model-response');
-      if (!reply) return null;
-      const footer = reply.querySelector(responseFooterSelector) || turn.querySelector(responseFooterSelector);
-      const target = footer || reply;
-      if (target !== revealedFooter) {
-        // Center the footer's defer anchor, not the bottom of the entire reply.
-        // A long reply can otherwise place the deferred actions behind the composer.
-        target.scrollIntoView({ block: footer ? 'center' : 'end', behavior: 'instant' });
-        target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-        revealedFooter = target;
+    let deadline = Date.now() + 8000;
+    let revealed = null;
+    let streamingMenu = null;
+    while (current() && Date.now() < deadline) {
+      // Gemini can replace both the pending turn and its footer during generation.
+      const turns = document.querySelectorAll('.conversation-container');
+      const turn = turns[turnIndex];
+      const streaming = turnIndex === turns.length - 1 && Boolean(stopButton() || turn?.querySelector('thinking-dots-animation'));
+      if (streaming) deadline = Date.now() + 8000;
+      const reply = turn?.querySelector('model-response');
+      if (reply) {
+        const footers = turn.querySelectorAll(responseFooterSelector);
+        const target = [...footers].reverse().find(el => el.getClientRects().length) || reply;
+        if (target !== revealed || target.getBoundingClientRect().top > innerHeight) {
+          target.scrollIntoView({ block: target === reply ? 'end' : 'center', behavior: 'instant' });
+          target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          revealed = target;
+        }
+        let more = null;
+        for (const footer of footers) {
+          for (const el of queryAllDeep(footer, `button, gem-icon-button, [role="button"], ${moreButtonSelector}`)) {
+            const button = listenButton(el);
+            if (!button) continue;
+            if (isListen(el) || isListen(button)) {
+              button.click();
+              return '';
+            }
+            if (el.matches(moreButtonSelector) || button.matches(moreButtonSelector)) more = button;
+          }
+        }
+        if (more && (!streaming || more !== streamingMenu)) {
+          streamingMenu = streaming ? more : null;
+          const previous = new Set(visibleMenus());
+          openListenMenu = { button: more, previous };
+          more.click();
+          try {
+            const item = await wait(() => {
+              if (!current() || !more.isConnected) return true;
+              const id = more.getAttribute('aria-controls') || more.getAttribute('aria-owns');
+              const menu = (id && (more.getRootNode().getElementById(id) || document.getElementById(id)))
+                || visibleMenus().find(el => !previous.has(el));
+              if (!menu) return null;
+              return queryAllDeep(menu, '[role="menuitem"], gem-menu-item, button')
+                .find(el => usableControl(el) && isListen(el));
+            }, 1500);
+            if (!current()) return '';
+            if (item?.click) {
+              openListenMenu = null;
+              clickControl(item);
+              return '';
+            }
+          } finally {
+            if (request === listenRequest) closeListenMenu();
+          }
+        }
       }
-      if (!footer) return null;
-      for (const el of footer.querySelectorAll('button, gem-icon-button, [role="button"]')) {
-        const button = listenButton(el);
-        if (button && listenLabel.test((button.getAttribute('aria-label') || '').trim())) return { button, direct: true };
-      }
-      for (const el of footer.querySelectorAll(moreButtonSelector)) {
-        const button = listenButton(el);
-        if (button) return { button, direct: false };
-      }
-      return null;
-    }, 6000);
-    if (!current()) return '';
-    if (!action?.button) return 'Gemini’s Listen controls are unavailable for this reply.';
-
-    const { button, direct } = action;
-    button.click();
-    if (direct) return '';
-    openListenMenu = button;
-    try {
-      const item = await wait(() => {
-        if (!current() || !button.isConnected) return true;
-        const menu = listenMenuFor(button);
-        if (!menu?.getClientRects().length) return null;
-        return [...menu.querySelectorAll('[role="menuitem"], gem-menu-item')].find(el => {
-          if (!usableControl(el)) return false;
-          const label = el.getAttribute('aria-label') || el.querySelector('.label')?.textContent || el.textContent;
-          return listenLabel.test(label.trim());
-        });
-      }, 3000);
-      if (!current()) return '';
-      if (!item?.click) return 'Gemini doesn’t offer Listen for this reply.';
-      openListenMenu = null; // Gemini dismisses the menu when an item is selected.
-      item.click();
-      return '';
-    } finally {
-      if (listenRequest === request) closeListenMenu();
+      await sleep(streaming ? 220 : 100);
     }
+    return current() ? 'Gemini’s Listen controls are unavailable for this reply.' : '';
   };
 
   let isOverlayActive = false;

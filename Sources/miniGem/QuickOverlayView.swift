@@ -341,7 +341,7 @@ struct QuickOverlayView: View {
                 } else {
                     MarkdownThreadView(markdown: msg.text, onOpenLink: onOpenLink)
 
-                    if !msg.isStreaming && !msg.text.isEmpty {
+                    if !msg.text.isEmpty {
                         let isSpeakingThis = engine.speakingMessageID == msg.id
                         let isLoadingThis = isSpeakingThis && engine.isLoadingSpeech
                         HStack(spacing: 12) {

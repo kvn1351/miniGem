@@ -60,7 +60,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     private var preUploadCompleted = false
     private var sendTask: Task<Void, Never>?
     private var listenMonitorTask: Task<Void, Never>?
-    private var autoListenTask: Task<Void, Never>?
     private var pendingAutoListenTurnIndex: Int?
     private var domReportsTTSPlaying = false
     private var queuedPreUploadImage: ComposerImage?
@@ -112,7 +111,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         preUploadTask?.cancel()
         sendTask?.cancel()
         listenMonitorTask?.cancel()
-        autoListenTask?.cancel()
     }
 
     var resolvedConversationURL: URL? {
@@ -149,8 +147,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         preUploadTask?.cancel()
         sendTask?.cancel()
         isApplyingPromptEdit = false
-        autoListenTask?.cancel()
-        pendingAutoListenTurnIndex = nil
         awaitingFirstStreamResponse = false
         isGenerating = false
         isUploadingImage = false
@@ -172,8 +168,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         preUploadTask?.cancel()
         sendTask?.cancel()
         isApplyingPromptEdit = false
-        autoListenTask?.cancel()
-        pendingAutoListenTurnIndex = nil
         errorBanner = nil
         messages = []
         pendingUserThumbnails = [:]
@@ -234,7 +228,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         guard !text.isEmpty || imageToSend != nil else { return }
 
         stopListening()
-        autoListenTask?.cancel()
         warmUpIfNeeded()
         errorBanner = nil
 
@@ -330,8 +323,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         }
 
         stopListening()
-        autoListenTask?.cancel()
-        pendingAutoListenTurnIndex = nil
         errorBanner = nil
         isApplyingPromptEdit = true
         sendTask = Task { [weak self] in
@@ -377,8 +368,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
 
     func stopGenerating() {
         sendTask?.cancel()
-        autoListenTask?.cancel()
-        pendingAutoListenTurnIndex = nil
+        stopListening()
         if awaitingFirstStreamResponse, messages.count >= optimisticTurnCount {
             let userIndex = max(0, messages.prefix(optimisticTurnCount).filter { $0.role == .user }.count)
             pendingUserTexts.removeValue(forKey: userIndex)
@@ -404,6 +394,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func startListening(for message: OverlayMessage) {
+        pendingAutoListenTurnIndex = nil
+        errorBanner = nil
         let hadPriorPlayback = speakingMessageID != nil || isLoadingSpeech || domReportsTTSPlaying
         listenMonitorTask?.cancel()
         listenMonitorTask = nil
@@ -476,6 +468,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func stopListening() {
+        pendingAutoListenTurnIndex = nil
         listenMonitorTask?.cancel()
         listenMonitorTask = nil
         let hadPlayback = speakingMessageID != nil || isLoadingSpeech || domReportsTTSPlaying
@@ -642,7 +635,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 if messages != enriched { messages = enriched }
                 let stillBusy = generating || (enriched.last?.isThinking == true)
                 if isGenerating != stillBusy { isGenerating = stillBusy }
-                maybeTriggerAutoListen(generating: stillBusy)
+                maybeTriggerAutoListen()
             } else {
                 if !isGenerating { isGenerating = true }
             }
@@ -670,25 +663,14 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 syncBridgeIdleState()
             }
         }
-        maybeTriggerAutoListen(generating: generating)
+        maybeTriggerAutoListen()
     }
 
-    private func maybeTriggerAutoListen(generating: Bool) {
-        guard let expectedTurn = pendingAutoListenTurnIndex,
-              !generating,
-              let reply = messages.last(where: {
-                  $0.role == .assistant && $0.turnIndex == expectedTurn && !$0.isStreaming && !$0.isThinking && !$0.text.isEmpty
-              }) else {
-            return
-        }
-        pendingAutoListenTurnIndex = nil
-        autoListenTask?.cancel()
-        autoListenTask = Task { [weak self] in
-            // Brief settle so Gemini finishes mounting the reply's 3-dot action footer
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            self?.startListening(for: reply)
-        }
+    private func maybeTriggerAutoListen() {
+        guard overlayVisible, let expectedTurn = pendingAutoListenTurnIndex,
+              let reply = messages.last, reply.role == .assistant,
+              reply.turnIndex == expectedTurn, !reply.text.isEmpty else { return }
+        startListening(for: reply)
     }
 
     // MARK: - WKNavigationDelegate
