@@ -12,6 +12,7 @@ final class AudioLevelMeter: ObservableObject {
 final class SpeechInputController: ObservableObject {
     @Published private(set) var isListening = false
     @Published private(set) var errorMessage: String?
+    var isActive: Bool { isListening || startTask != nil }
 
     let levelMeter = AudioLevelMeter()
 
@@ -42,7 +43,7 @@ final class SpeechInputController: ObservableObject {
     }
 
     func toggle(currentText: String) {
-        if isListening || startTask != nil {
+        if isActive {
             stop()
         } else {
             let token = UUID()

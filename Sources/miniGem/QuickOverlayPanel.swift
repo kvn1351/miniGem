@@ -60,9 +60,7 @@ final class QuickOverlayController: ObservableObject {
 
         panel.onEscape = { [weak self] in
             guard let self else { return }
-            if self.speech.isListening {
-                self.speech.stop()
-            } else if self.editingPrompt != nil {
+            if self.editingPrompt != nil {
                 self.cancelPromptEdit()
             } else {
                 self.hide()
@@ -78,6 +76,7 @@ final class QuickOverlayController: ObservableObject {
             if self.editingPrompt != nil {
                 self.editedText += text
             } else {
+                if self.speech.isActive { self.speech.stop() }
                 self.draftText += text
             }
             self.focusTrigger += 1
@@ -188,6 +187,10 @@ final class QuickOverlayController: ObservableObject {
             hide()
         } else {
             show()
+            if editingPrompt == nil && !speech.isActive {
+                engine.stopListening()
+                speech.toggle(currentText: draftText)
+            }
         }
     }
 
@@ -287,7 +290,7 @@ final class QuickOverlayController: ObservableObject {
             return
         }
         let shouldAutoSpeak = usedVoiceForDraft || speech.isListening
-        if speech.isListening {
+        if speech.isActive {
             speech.stop()
         }
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -403,7 +406,14 @@ private struct QuickOverlayHostView: View {
         QuickOverlayView(
             engine: controller.engine,
             speech: controller.speech,
-            draftText: controller.editingPrompt == nil ? $controller.draftText : $controller.editedText,
+            draftText: controller.editingPrompt == nil ? Binding(
+                get: { controller.draftText },
+                set: { text in
+                    // A keyboard edit takes over from dictation, including permission startup.
+                    if controller.speech.isActive { controller.speech.stop() }
+                    controller.draftText = text
+                }
+            ) : $controller.editedText,
             editingPrompt: controller.editingPrompt,
             focusTrigger: controller.currentFocusTrigger,
             composerID: controller.currentComposerID,
@@ -415,7 +425,10 @@ private struct QuickOverlayHostView: View {
             onBeginPromptEdit: { controller.beginPromptEdit($0) },
             onCancelPromptEdit: { controller.cancelPromptEdit() },
             onToggleVoice: { controller.toggleVoice() },
-            onToggleListen: { msg in controller.engine.toggleListen(for: msg) },
+            onToggleListen: { msg in
+                if controller.speech.isActive { controller.speech.stop() }
+                controller.engine.toggleListen(for: msg)
+            },
             onNewChat: { controller.startNewChat() },
             onOpenInMain: { controller.openCurrentThreadInMain() },
             onToggleTheme: { controller.onToggleTheme?() },
