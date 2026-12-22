@@ -94,7 +94,7 @@ struct QuickOverlayView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var hasThread: Bool { !engine.messages.isEmpty }
-    private var hasAttachment: Bool { engine.pendingImage != nil }
+    private var hasAttachment: Bool { !engine.attachments.isEmpty }
 
     private var glowMode: SiriGlowOverlay.Mode {
         if speech.isListening { return .listening }
@@ -107,7 +107,8 @@ struct QuickOverlayView: View {
             let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
             return !engine.isGenerating && !engine.isApplyingPromptEdit && !text.isEmpty && text != editingPrompt.text
         }
-        return !engine.isGenerating && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachment)
+        return !engine.isGenerating && engine.attachmentsReady &&
+            (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachment)
     }
 
     private var estimatedComposerLines: Int {
@@ -171,8 +172,8 @@ struct QuickOverlayView: View {
 
                 if editingPrompt != nil {
                     editBanner
-                } else if let image = engine.pendingImage {
-                    attachmentStrip(image)
+                } else if hasAttachment {
+                    attachmentStrip
                 }
 
                 composerBar
@@ -210,7 +211,7 @@ struct QuickOverlayView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "photo.badge.plus")
                             .font(.system(size: 16, weight: .semibold))
-                        Text("Drop image to attach")
+                        Text("Drop files to attach")
                             .font(.system(size: 14, weight: .semibold))
                     }
                     .foregroundStyle(.primary)
@@ -326,7 +327,16 @@ struct QuickOverlayView: View {
             HStack(spacing: 0) {
                 Spacer(minLength: 18)
                 VStack(alignment: .trailing, spacing: 8) {
-                    if let nsImage = msg.thumbnail {
+                    if msg.previews.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(msg.previews) { preview in
+                                    attachmentTile(preview)
+                                }
+                            }
+                        }
+                        .frame(height: 52)
+                    } else if let nsImage = msg.previews.first?.thumbnail {
                         Image(nsImage: nsImage)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
@@ -336,8 +346,12 @@ struct QuickOverlayView: View {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
                             )
+                    } else if let preview = msg.previews.first {
+                        Label(preview.title, systemImage: "doc")
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
                     } else if msg.hasAttachment {
-                        Label("Attached image", systemImage: "photo")
+                        Label("Attachment", systemImage: "paperclip")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -450,6 +464,10 @@ struct QuickOverlayView: View {
                 .foregroundStyle(.primary.opacity(0.85))
                 .lineLimit(2)
             Spacer()
+            if engine.uploadFailed && !engine.isUploadingImage {
+                Button("Retry") { engine.syncAttachments() }
+                    .controlSize(.small)
+            }
             Button {
                 speech.clearError()
                 engine.errorBanner = nil
@@ -465,61 +483,88 @@ struct QuickOverlayView: View {
         .background(.red.opacity(0.10))
     }
 
-    private func attachmentStrip(_ image: ComposerImage) -> some View {
-        HStack(spacing: 10) {
-            ZStack(alignment: .topTrailing) {
-                if let nsImage = engine.pendingImageThumbnail {
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 68, height: 52)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .strokeBorder(.white.opacity(0.25), lineWidth: 0.8)
-                        )
-                }
-
-                if engine.isUploadingImage {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(.black.opacity(0.38))
-                        .frame(width: 68, height: 52)
-                        .overlay {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(.white)
-                        }
-                }
-
-                Button {
-                    engine.clearPendingImage()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Color.black.opacity(0.65))
-                }
-                .buttonStyle(.plain)
-                .offset(x: 5, y: -5)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(image.displayTitle ?? image.name)
-                    .lineLimit(1)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.9))
-                if engine.isUploadingImage {
-                    Text("Uploading…")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+    private func attachmentTile(_ preview: AttachmentPreview) -> some View {
+        Group {
+            if let image = preview.thumbnail {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+            } else {
+                VStack(spacing: 3) {
+                    Image(systemName: "doc")
+                    Text((preview.title as NSString).pathExtension.uppercased())
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
                 }
             }
-
-            Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
+        .frame(width: 68, height: 52)
+        .background(.primary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(.white.opacity(0.25), lineWidth: 0.8))
+        .help(preview.title)
+        .accessibilityLabel(preview.title)
+    }
+
+    private var composerPlaceholder: String {
+        if speech.isListening { return "Listening…" }
+        if editingPrompt != nil { return "Edit prompt…" }
+        if engine.attachments.count > 1 { return "Ask about these files…" }
+        if hasThread { return "Ask a follow-up…" }
+        guard let attachment = engine.attachments.first else { return "Ask Gemini anything…" }
+        return attachment.preview.thumbnail == nil ? "Ask about this file…" : "Ask about this screenshot…"
+    }
+
+    private var attachmentStrip: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(engine.attachments) { attachment in
+                        attachmentTile(attachment.preview)
+                            .overlay {
+                                if engine.isUploadingImage && !engine.uploadedIDs.contains(attachment.id) {
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(.black.opacity(0.38))
+                                        .overlay { ProgressView().controlSize(.small).tint(.white) }
+                                }
+                            }
+                            .overlay(alignment: .topTrailing) {
+                                Button {
+                                    engine.removeAttachment(attachment.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 15))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, Color.black.opacity(0.65))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(attachment.preview.title)")
+                                .offset(x: 4, y: -4)
+                            }
+                            .padding(.trailing, 6)
+                    }
+                    if engine.attachments.count == 1, let first = engine.attachments.first {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(first.preview.title)
+                                .lineLimit(1)
+                                .font(.system(size: 12.5, weight: .medium))
+                            if engine.isUploadingImage {
+                                Text("Uploading…").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: 500, alignment: .leading)
+                    }
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 4)
+            }
+            .frame(height: 68)
+            .padding(.leading, 16)
+            .padding(.trailing, 10)
+            .onChange(of: engine.attachments.count) { oldCount, newCount in
+                if newCount > oldCount, let last = engine.attachments.last {
+                    proxy.scrollTo(last.id, anchor: .trailing)
+                }
+            }
+        }
     }
 
     // MARK: - Composer Bar
@@ -550,8 +595,7 @@ struct QuickOverlayView: View {
 
             OverlayComposer(
                 text: $draftText,
-                placeholder: speech.isListening ? "Listening…" : editingPrompt != nil ? "Edit prompt…"
-                    : hasThread ? "Ask a follow-up…" : hasAttachment ? "Ask about this screenshot…" : "Ask Gemini anything…",
+                placeholder: composerPlaceholder,
                 focusTrigger: focusTrigger,
                 isVisible: isPanelVisible,
                 isEditable: !engine.isApplyingPromptEdit,

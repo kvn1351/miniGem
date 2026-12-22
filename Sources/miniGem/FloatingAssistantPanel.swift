@@ -2,7 +2,7 @@ import AppKit
 
 final class ImageDropContainerView: NSView {
     var onDragStateChanged: ((Bool) -> Void)?
-    var onImageDropped: ((ComposerImage) -> Void)?
+    var onFilesDropped: (([ComposerImage]) -> Void)?
 
     private var canAcceptCurrentDrag = false
 
@@ -14,7 +14,7 @@ final class ImageDropContainerView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        canAcceptCurrentDrag = ComposerImage.canReadImage(from: sender.draggingPasteboard)
+        canAcceptCurrentDrag = ComposerImage.canReadAttachment(from: sender.draggingPasteboard)
         onDragStateChanged?(canAcceptCurrentDrag)
         return canAcceptCurrentDrag ? .copy : []
     }
@@ -36,15 +36,16 @@ final class ImageDropContainerView: NSView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         canAcceptCurrentDrag = false
         onDragStateChanged?(false)
-        guard let image = ComposerImage.fromPasteboard(sender.draggingPasteboard) else { return false }
-        onImageDropped?(image)
+        let files = ComposerImage.attachments(from: sender.draggingPasteboard)
+        guard !files.isEmpty else { return false }
+        onFilesDropped?(files)
         return true
     }
 }
 
 final class FloatingAssistantPanel: NSPanel {
     var onEscape: (() -> Void)?
-    var onPasteImage: ((ComposerImage) -> Bool)?
+    var onPasteFiles: (([ComposerImage]) -> Void)?
     var onPasteText: ((String) -> Void)?
     var onNewChatShortcut: (() -> Void)?
     var onOpenInMainShortcut: (() -> Void)?
@@ -183,7 +184,9 @@ final class FloatingAssistantPanel: NSPanel {
 
     @discardableResult
     func performOverlayPaste() -> Bool {
-        if let image = ComposerImage.fromClipboard(.general), onPasteImage?(image) == true {
+        let files = ComposerImage.attachments(from: .general)
+        if !files.isEmpty, let onPasteFiles {
+            onPasteFiles(files)
             return true
         }
         if let textView = firstResponder as? NSTextView, textView.isEditable {

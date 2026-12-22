@@ -70,10 +70,8 @@ final class QuickOverlayController: ObservableObject {
                 self.hide()
             }
         }
-        panel.onPasteImage = { [weak self] image in
-            guard let self else { return false }
-            self.attachImage(image)
-            return true
+        panel.onPasteFiles = { [weak self] files in
+            self?.attachFiles(files)
         }
         panel.onPasteText = { [weak self] text in
             guard let self, !self.engine.isApplyingPromptEdit else { return }
@@ -118,8 +116,8 @@ final class QuickOverlayController: ObservableObject {
         dropContainer.onDragStateChanged = { [weak self] active in
             self?.isDraggingImage = active
         }
-        dropContainer.onImageDropped = { [weak self] image in
-            self?.attachImage(image)
+        dropContainer.onFilesDropped = { [weak self] files in
+            self?.attachFiles(files)
         }
 
         // Native macOS Spotlight HUD frosted backdrop with continuous squircle maskImage
@@ -161,15 +159,15 @@ final class QuickOverlayController: ObservableObject {
     var previousApplication: NSRunningApplication? { previousApp }
     var internalWindowNumbers: Set<Int> { [panel.windowNumber, engine.hostWindowNumber] }
     var hasActiveDraftOrThread: Bool {
-        !engine.messages.isEmpty || !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !engine.attachments.isEmpty || !engine.messages.isEmpty || !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func attachImage(_ image: ComposerImage) {
+    func attachFiles(_ files: [ComposerImage]) {
         guard editingPrompt == nil else {
-            engine.errorBanner = "Finish editing the prompt before attaching an image."
+            engine.errorBanner = "Finish editing the prompt before attaching files."
             return
         }
-        engine.attachImage(image)
+        engine.attachFiles(files)
         focusTrigger += 1
     }
 
@@ -289,6 +287,11 @@ final class QuickOverlayController: ObservableObject {
 
     func submit() {
         guard !engine.isGenerating, !engine.isApplyingPromptEdit else { return }
+        if engine.uploadFailed {
+            engine.syncAttachments()
+            return
+        }
+        guard engine.attachmentsReady else { return }
         if let message = editingPrompt {
             engine.editPrompt(message, text: editedText) { [weak self] in
                 guard let self else { return }
@@ -302,7 +305,7 @@ final class QuickOverlayController: ObservableObject {
             speech.stop()
         }
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || engine.pendingImage != nil else { return }
+        guard !text.isEmpty || !engine.attachments.isEmpty else { return }
 
         // Recreate the native editor to clear the previous prompt's selection and undo state.
         draftText = ""

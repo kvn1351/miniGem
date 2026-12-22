@@ -11,11 +11,14 @@
     'rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], [aria-label="Enter a prompt for Gemini"], [aria-label*="Ask Gemini" i][contenteditable="true"], div[role="textbox"][contenteditable="true"]'
   );
   const editPromptSelector = '[data-test-id="prompt-edit-button"], button[aria-label="Edit prompt" i]';
-  const previews = () => [...document.querySelectorAll('uploader-file-preview')];
-  const imageInput = () =>
+  const previews = () => [...document.querySelectorAll('uploader-file-preview')]
+    .filter(el => !el.closest('user-query, model-response'));
+  const fileInput = type => type.startsWith('image/') ? (
     document.querySelector('input[type="file"][accept*="image/"]:not([capture]):enabled')
     || document.querySelector('input[type="file"][accept*=".png"]:enabled')
-    || document.querySelector('input[type="file"]:enabled');
+    || document.querySelector('input[type="file"]:enabled')
+  ) : document.querySelector('input[type="file"]:not([accept]):enabled, input[type="file"][accept="*/*"]:enabled')
+    || [...document.querySelectorAll('input[type="file"]:enabled')].find(el => el.accept.includes(type));
 
   const signInControl = () => [...document.querySelectorAll('a[href], button')]
     .find(control => !control.closest('message-content') && control.getClientRects().length && (
@@ -48,8 +51,6 @@
   let probingThinking = false;
   let busyWithAction = false;
   let attaching = false;
-  let attachGeneration = 0;
-  let clearRequestedGen = 0;
   let defaultsAppliedForRoute = '';
   let defaultsInFlight = Promise.resolve();
 
@@ -1131,53 +1132,46 @@
       }) || null;
     };
 
-    return checkList(preview) || (preview.parentElement ? checkList(preview.parentElement) : null);
+    const parent = preview.parentElement;
+    return checkList(preview) || (parent && parent.querySelectorAll('uploader-file-preview').length === 1 ? checkList(parent) : null);
+  };
+
+  const removeAttachment = async (index, count) => {
+    const items = findAttachmentPreviews();
+    const preview = items[index];
+    if (!preview || items.length !== count) return 'Gemini’s attachments changed. Retry the upload.';
+    preview.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    preview.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    const button = await wait(() => findRemoveButtonInPreview(preview), 1200);
+    if (!button) return 'Couldn’t remove the attachment in Gemini.';
+    clickControl(button);
+    const removed = await wait(() => findAttachmentPreviews().length === count - 1, 3000);
+    pushState(true);
+    return removed ? '' : 'Gemini didn’t remove the attachment.';
   };
 
   const clearAllAttachments = async () => {
-    if (attaching) {
-      await wait(() => !attaching, 8000);
-    }
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const items = findAttachmentPreviews();
-      if (!items.length) break;
-      for (const preview of items) {
-        preview.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-        preview.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-        await sleep(30);
-        const removeBtn = findRemoveButtonInPreview(preview);
-        if (removeBtn) {
-          clickControl(removeBtn);
-        }
-      }
-      const cleared = await wait(() => findAttachmentPreviews().length === 0, 900);
-      if (cleared) break;
+    for (let count = findAttachmentPreviews().length; count > 0; count--) {
+      const error = await removeAttachment(count - 1, count);
+      if (error) return error;
     }
     // Reset file inputs so re-attaching the exact same file fires 'change' cleanly
     document.querySelectorAll('input[type="file"]').forEach((input) => {
       try { input.value = ''; } catch (_) {}
     });
     pushState(true);
+    return '';
   };
 
-  const attachFile = async (value) => {
+  const attachFile = async ({ file: value, count }) => {
     if (signInControl()) return 'sign-in-required';
-    const myGen = ++attachGeneration;
-    if (attaching) {
-      await wait(() => !attaching, 20000);
-    }
-    if (myGen !== attachGeneration) return '';
-    if (findAttachmentPreviews().length > 0) {
-      await clearAllAttachments();
-      if (myGen !== attachGeneration) return '';
-    }
     attaching = true;
     try {
       const box = await wait(editor, 15000);
       if (!box) return 'Gemini composer is unavailable.';
       if (signInControl()) return 'sign-in-required';
 
-      const existing = new Set(previews());
+      if (findAttachmentPreviews().length !== count) return 'Gemini’s attachments changed. Retry the upload.';
       const raw = atob(value.base64);
       const bytes = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -1185,8 +1179,9 @@
       const data = new DataTransfer();
       data.items.add(file);
 
-      const input = imageInput();
+      const input = fileInput(value.mimeType);
       if (input) {
+        input.value = '';
         input.files = data.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
@@ -1202,7 +1197,7 @@
           });
           box.dispatchEvent(pasteEvent);
           await sleep(120);
-          handled = pasteEvent.defaultPrevented || previews().length > existing.size;
+          handled = pasteEvent.defaultPrevented || findAttachmentPreviews().length > count;
         } catch (_) {}
         if (!handled) {
           const dropEvent = new DragEvent('drop', {
@@ -1216,29 +1211,16 @@
       pushState(true);
 
       const done = await wait(() => {
-        const preview = previews().find(node => !existing.has(node));
-        if (preview) {
-          const content = preview.querySelector('.gem-attachment-content');
-          if (!content || !content.classList.contains('loading')) return true;
-        }
-        // Fallback for alternate preview markup in newer Gemini UI
-        const altPreview = document.querySelector('input-area-v2 img[src^="blob:"], input-area-v2 img[src^="data:"], .input-area-container img[src^="blob:"]');
-        if (altPreview && existing.size === 0) return true;
-        return null;
+        const items = findAttachmentPreviews();
+        if (items.length !== count + 1) return false;
+        return items.every(item => !item.querySelector('.gem-attachment-content.loading, [aria-busy="true"]'));
       }, 30000);
       pushState(true);
-      if (myGen !== attachGeneration) {
-        return '';
-      }
       if (done) return '';
       if (signInControl()) return 'sign-in-required';
-      return 'Gemini didn’t finish uploading the image.';
+      return `Gemini didn’t finish uploading ${value.name}.`;
     } finally {
       attaching = false;
-      // Only clear if an explicit clear-attachment arrived after myGen (never clear a newer replacement image!)
-      if (clearRequestedGen >= myGen && myGen !== attachGeneration && findAttachmentPreviews().length > 0) {
-        setTimeout(() => void clearAllAttachments(), 50);
-      }
       updateObservationMode();
     }
   };
@@ -1318,13 +1300,8 @@
       updateObservationMode();
       return await attachFile(payload);
     }
-    if (action === 'clear-attachment') {
-      attachGeneration++;
-      clearRequestedGen = attachGeneration;
-      await clearAllAttachments();
-      updateObservationMode();
-      return '';
-    }
+    if (action === 'remove-attachment') return removeAttachment(payload.index, payload.count);
+    if (action === 'clear-attachments') return clearAllAttachments();
     if (action === 'stop') {
       const btn = stopButton();
       if (btn) btn.click();
@@ -1375,20 +1352,16 @@
         const box = await wait(editor, 15000);
         if (!box) return 'Gemini composer did not load. Try reloading.';
 
-        // Wait if an image pre-upload is still in flight
-        if (attaching) {
-          await wait(() => !attaching, 30000);
+        if (payload.attachmentCount === 0 && findAttachmentPreviews().length) {
+          const error = await clearAllAttachments();
+          if (error) return error;
         }
-        const wantsImage = Boolean(payload?.image || payload?.hasPreUploadedImage);
-        // If user removed the image before sending, guarantee no stale attachment remains in Gemini's composer!
-        if (!wantsImage && findAttachmentPreviews().length > 0) {
-          await clearAllAttachments();
-        }
-        // If payload includes an image that wasn't pre-uploaded yet, upload it now
-        if (payload?.image && findAttachmentPreviews().length === 0) {
-          const err = await attachFile(payload.image);
-          if (err) return err;
-        }
+        const readyToSend = () => {
+          const items = findAttachmentPreviews();
+          return !attaching && items.length === payload.attachmentCount &&
+            items.every(item => !item.querySelector('.gem-attachment-content.loading, [aria-busy="true"]'));
+        };
+        if (!readyToSend()) return 'Gemini’s attachments changed. Retry the upload.';
 
         const text = (payload?.text || '').trim();
         if (text) {
@@ -1408,6 +1381,8 @@
           return b;
         }, 6000);
 
+        if (!readyToSend()) return 'Gemini’s attachments changed. Retry the upload.';
+        if (!btn && payload.attachmentCount) return 'Gemini isn’t ready to send these attachments.';
         if (!btn) {
           // Fallback: synthesize Enter keypress in the editor
           box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));

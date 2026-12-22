@@ -1,6 +1,39 @@
 import AppKit
 import Foundation
 import WebKit
+import ImageIO
+
+struct AttachmentPreview: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let thumbnail: NSImage?
+
+    init(_ file: ComposerImage) {
+        title = file.displayTitle ?? file.name
+        if file.mimeType.hasPrefix("image/"),
+           let source = CGImageSourceCreateWithData(file.data as CFData, nil),
+           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: 440,
+           ] as CFDictionary) {
+            thumbnail = NSImage(cgImage: image, size: .zero)
+        } else {
+            thumbnail = nil
+        }
+    }
+}
+
+struct PendingAttachment: Identifiable {
+    let file: ComposerImage
+    let preview: AttachmentPreview
+    var id: UUID { preview.id }
+
+    init(_ file: ComposerImage) {
+        self.file = file
+        preview = AttachmentPreview(file)
+    }
+}
 
 struct OverlayMessage: Identifiable, Equatable {
     enum Role: String, Equatable, Sendable {
@@ -12,8 +45,7 @@ struct OverlayMessage: Identifiable, Equatable {
     let turnIndex: Int
     let role: Role
     var text: String
-    /// Pre-decoded thumbnail image cached per user turn (avoids decoding PNG Data on every SwiftUI body tick).
-    var thumbnail: NSImage?
+    var previews: [AttachmentPreview] = []
     var hasAttachment: Bool
     var isStreaming: Bool
     var isThinking: Bool
@@ -24,7 +56,7 @@ struct OverlayMessage: Identifiable, Equatable {
             && lhs.turnIndex == rhs.turnIndex
             && lhs.role == rhs.role
             && lhs.text == rhs.text
-            && (lhs.thumbnail === rhs.thumbnail)
+            && lhs.previews == rhs.previews
             && lhs.hasAttachment == rhs.hasAttachment
             && lhs.isStreaming == rhs.isStreaming
             && lhs.isThinking == rhs.isThinking
@@ -41,8 +73,10 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     @Published private(set) var signedOut = false
     @Published private(set) var modelName = ""
     @Published private(set) var conversationURL: URL?
-    @Published private(set) var pendingImage: ComposerImage?
-    @Published private(set) var pendingImageThumbnail: NSImage?
+    @Published private(set) var attachments: [PendingAttachment] = []
+    @Published private(set) var uploadedIDs: [UUID] = []
+    @Published private(set) var uploadFailed = false
+    var attachmentsReady: Bool { !isUploadingImage && !uploadFailed && !sending }
     @Published private(set) var isUploadingImage = false
     @Published private(set) var speakingMessageID: String?
     @Published private(set) var isLoadingSpeech = false
@@ -57,13 +91,12 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     private var newChatNavigation: WKNavigation?
     private var overlayVisible = false
     private var preUploadTask: Task<Void, Never>?
-    private var preUploadCompleted = false
+    @Published private var sending = false
     private var sendTask: Task<Void, Never>?
     private var listenMonitorTask: Task<Void, Never>?
     private var pendingAutoListenTurnIndex: Int?
     private var domReportsTTSPlaying = false
-    private var queuedPreUploadImage: ComposerImage?
-    private var pendingUserThumbnails: [Int: NSImage] = [:]
+    private var pendingUserThumbnails: [Int: [AttachmentPreview]] = [:]
     private var pendingUserTexts: [Int: String] = [:]
     private var optimisticTurnCount = 0
     private var awaitingFirstStreamResponse = false
@@ -149,8 +182,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         isApplyingPromptEdit = false
         awaitingFirstStreamResponse = false
         isGenerating = false
-        isUploadingImage = false
-        preUploadCompleted = false
+        resetUploads()
         hasLoadedOnce = true
         errorBanner = nil
         webView.load(URLRequest(url: conversationURL ?? home))
@@ -176,56 +208,93 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         awaitingFirstStreamResponse = false
         isGenerating = false
         conversationURL = nil
-        pendingImage = image
-        pendingImageThumbnail = image.flatMap { Self.makeThumbnail(from: $0.data) }
-        preUploadCompleted = false
-        isUploadingImage = image != nil
-        queuedPreUploadImage = image
+        attachments = image.map { [PendingAttachment($0)] } ?? []
+        resetUploads()
         hasLoadedOnce = true
         isReady = false
         newChatNavigation = webView.load(URLRequest(url: home))
     }
 
-    func attachImage(_ image: ComposerImage) {
-        warmUpIfNeeded()
-        errorBanner = nil
-        pendingImage = image
-        pendingImageThumbnail = Self.makeThumbnail(from: image.data)
-        preUploadCompleted = false
-        isUploadingImage = true
-        preUploadTask?.cancel()
+    private func resetUploads() {
+        preUploadTask = nil
+        sending = false
+        uploadedIDs = []
+        uploadFailed = false
+        isUploadingImage = !attachments.isEmpty
+    }
 
-        // Queue upload if the hidden Gemini page is still loading; didFinish will execute it
-        if webView.isLoading || !isReady {
-            queuedPreUploadImage = image
-            return
-        }
-        queuedPreUploadImage = nil
+    func attachFiles(_ files: [ComposerImage]) {
+        warmUpIfNeeded()
+        attachments.append(contentsOf: files.map(PendingAttachment.init))
+        syncAttachments()
+    }
+
+    func removeAttachment(_ id: UUID) {
+        attachments.removeAll { $0.id == id }
+        syncAttachments()
+    }
+
+    // Only this worker mutates Gemini's attachment list. Re-read the draft after
+    // each await: users can paste or remove files while another file uploads.
+    func syncAttachments() {
+        guard preUploadTask == nil else { return }
+        isUploadingImage = uploadFailed || !attachments.isEmpty || !uploadedIDs.isEmpty
+        guard isUploadingImage else { return }
+        guard !sending, !webView.isLoading, newChatNavigation == nil else { return }
+        errorBanner = nil
         preUploadTask = Task { [weak self] in
             guard let self else { return }
-            await self.uploadImageToComposer(image)
+            defer {
+                if !Task.isCancelled {
+                    preUploadTask = nil
+                    isUploadingImage = false
+                    syncBridgeIdleState()
+                }
+            }
+            do {
+                if uploadFailed {
+                    try await updateAttachments("clear-attachments")
+                    uploadedIDs = []
+                    uploadFailed = false
+                }
+                while !Task.isCancelled {
+                    if let index = uploadedIDs.firstIndex(where: { id in !self.attachments.contains { $0.id == id } }) {
+                        try await updateAttachments("remove-attachment", ["index": index, "count": uploadedIDs.count])
+                        uploadedIDs.remove(at: index)
+                    } else if uploadedIDs.count < attachments.count {
+                        let next = attachments[uploadedIDs.count]
+                        let file = await next.file.bridgePayloadAsync()
+                        try Task.checkCancellation()
+                        guard attachments.contains(where: { $0.id == next.id }) else { continue }
+                        try await updateAttachments("attach", ["file": file, "count": uploadedIDs.count])
+                        uploadedIDs.append(next.id)
+                    } else {
+                        break
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                uploadFailed = true
+                errorBanner = error.localizedDescription
+            }
         }
     }
 
-    func clearPendingImage() {
-        preUploadTask?.cancel()
-        queuedPreUploadImage = nil
-        pendingImage = nil
-        pendingImageThumbnail = nil
-        preUploadCompleted = false
-        isUploadingImage = false
-        Task { [weak self] in
-            _ = try? await self?.callBridge("clear-attachment")
+    private func updateAttachments(_ action: String, _ payload: [String: Any] = [:]) async throws {
+        let result = try await callBridge(action, payload: payload)
+        try Task.checkCancellation()
+        if result == "sign-in-required" {
+            signedOut = true
+            throw UserError("Sign in to Gemini in the main window to attach files.")
         }
+        if !result.isEmpty { throw UserError(result) }
     }
 
     func send(prompt rawText: String, autoSpeakReply: Bool = false) {
-        guard !isGenerating, !isApplyingPromptEdit else { return }
+        guard !isGenerating, !isApplyingPromptEdit, attachmentsReady else { return }
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let imageToSend = pendingImage
-        let thumbnailToSend = pendingImageThumbnail
-        let alreadyUploaded = preUploadCompleted
-        guard !text.isEmpty || imageToSend != nil else { return }
+        let files = attachments
+        guard !text.isEmpty || !files.isEmpty else { return }
 
         stopListening()
         warmUpIfNeeded()
@@ -236,17 +305,16 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         if !text.isEmpty {
             pendingUserTexts[userIndex] = text
         }
-        if let thumbnailToSend {
-            pendingUserThumbnails[userIndex] = thumbnailToSend
-        }
+        let previews = files.map(\.preview)
+        if !previews.isEmpty { pendingUserThumbnails[userIndex] = previews }
 
         let optimisticUser = OverlayMessage(
             id: "optimistic-u-\(userIndex)",
             turnIndex: userIndex,
             role: .user,
             text: text,
-            thumbnail: thumbnailToSend,
-            hasAttachment: imageToSend != nil,
+            previews: previews,
+            hasAttachment: !files.isEmpty,
             isStreaming: false,
             isThinking: false
         )
@@ -255,7 +323,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             turnIndex: userIndex,
             role: .assistant,
             text: "",
-            thumbnail: nil,
             hasAttachment: false,
             isStreaming: true,
             isThinking: true
@@ -266,15 +333,19 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         messages.append(optimisticUser)
         messages.append(optimisticAssistant)
         isGenerating = true
-        pendingImage = nil
-        pendingImageThumbnail = nil
-        preUploadCompleted = false
-        isUploadingImage = false
-        queuedPreUploadImage = nil
+        sending = true
+        attachments = []
+        uploadedIDs = []
 
         sendTask?.cancel()
         sendTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.sending = false
+                    if !self.uploadFailed { self.syncAttachments() }
+                }
+            }
             // Ensure active observation while sending & streaming
             _ = try? await self.callBridge("set-active", payload: true)
             // If WebView is still loading a brand-new chat, wait briefly before invoking the JS bridge
@@ -287,28 +358,21 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             }
 
             do {
-                var payload: [String: Any] = ["text": text]
-                if let imageToSend {
-                    if alreadyUploaded {
-                        payload["hasPreUploadedImage"] = true
-                    } else {
-                        payload["image"] = await imageToSend.bridgePayloadAsync()
-                    }
-                }
+                let payload: [String: Any] = ["text": text, "attachmentCount": files.count]
                 guard !Task.isCancelled else { return }
                 let result = try await self.callBridge("send", payload: payload)
                 guard !Task.isCancelled else { return }
                 if result == "sign-in-required" {
-                    self.rollbackOptimisticTurn(userIndex: userIndex, restoredImage: imageToSend)
+                    self.rollbackOptimisticTurn(userIndex: userIndex, files: files)
                     self.signedOut = true
                     self.errorBanner = "Sign in to Gemini in the main window to send messages."
                 } else if !result.isEmpty {
-                    self.rollbackOptimisticTurn(userIndex: userIndex, restoredImage: imageToSend)
+                    self.rollbackOptimisticTurn(userIndex: userIndex, files: files)
                     self.errorBanner = result
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self.rollbackOptimisticTurn(userIndex: userIndex, restoredImage: imageToSend)
+                self.rollbackOptimisticTurn(userIndex: userIndex, files: files)
                 self.errorBanner = "Couldn’t reach Gemini: \(error.localizedDescription)"
             }
         }
@@ -351,7 +415,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         }
     }
 
-    private func rollbackOptimisticTurn(userIndex: Int, restoredImage: ComposerImage?) {
+    private func rollbackOptimisticTurn(userIndex: Int, files: [PendingAttachment]) {
         if awaitingFirstStreamResponse, messages.count >= optimisticTurnCount {
             messages = Array(messages.prefix(optimisticTurnCount))
         }
@@ -360,14 +424,15 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         pendingAutoListenTurnIndex = nil
         awaitingFirstStreamResponse = false
         isGenerating = false
-        if let restoredImage, pendingImage == nil {
-            pendingImage = restoredImage
-            pendingImageThumbnail = Self.makeThumbnail(from: restoredImage.data)
-        }
+        attachments.insert(contentsOf: files, at: 0)
+        uploadFailed = !files.isEmpty
+        isUploadingImage = false
     }
 
     func stopGenerating() {
         sendTask?.cancel()
+        sending = false
+        syncAttachments()
         stopListening()
         if awaitingFirstStreamResponse, messages.count >= optimisticTurnCount {
             let userIndex = max(0, messages.prefix(optimisticTurnCount).filter { $0.role == .user }.count)
@@ -491,28 +556,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         }
     }
 
-    private func uploadImageToComposer(_ image: ComposerImage) async {
-        do {
-            let payload = await image.bridgePayloadAsync()
-            guard !Task.isCancelled else { return }
-            let result = try await callBridge("attach", payload: payload)
-            guard !Task.isCancelled else { return }
-            isUploadingImage = false
-            if result == "sign-in-required" {
-                signedOut = true
-                errorBanner = "Sign in to Gemini in the main window to attach screenshots."
-            } else if !result.isEmpty {
-                errorBanner = result
-            } else {
-                preUploadCompleted = true
-            }
-        } catch {
-            guard !Task.isCancelled else { return }
-            isUploadingImage = false
-            errorBanner = "Image upload failed: \(error.localizedDescription)"
-        }
-    }
-
     private func callBridge(_ action: String, payload: Any? = nil) async throws -> String {
         let arguments: [String: Any] = [
             "action": action,
@@ -524,11 +567,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             in: nil,
             contentWorld: world
         ) as? String ?? ""
-    }
-
-    private static func makeThumbnail(from data: Data) -> NSImage? {
-        guard let image = NSImage(data: data) else { return nil }
-        return image
     }
 
     // MARK: - WKScriptMessageHandler
@@ -561,7 +599,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 turnIndex: turnIndex,
                 role: role,
                 text: text,
-                thumbnail: nil,
                 hasAttachment: hasAttachment,
                 isStreaming: isStreaming,
                 isThinking: isThinking,
@@ -609,7 +646,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                     copy.text = savedText
                 }
                 if let thumb = pendingUserThumbnails[userCounter] {
-                    copy.thumbnail = thumb
+                    copy.previews = thumb
                 }
                 userCounter += 1
             }
@@ -626,7 +663,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                         turnIndex: enriched.last?.turnIndex ?? 0,
                         role: .assistant,
                         text: "",
-                        thumbnail: nil,
                         hasAttachment: false,
                         isStreaming: true,
                         isThinking: true
@@ -649,7 +685,6 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                     turnIndex: enriched.last?.turnIndex ?? 0,
                     role: .assistant,
                     text: "",
-                    thumbnail: nil,
                     hasAttachment: false,
                     isStreaming: true,
                     isThinking: true
@@ -684,19 +719,12 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             if let host = webView.url?.host?.lowercased(), host.hasPrefix("accounts.google.") {
                 signedOut = true
                 isUploadingImage = false
-                queuedPreUploadImage = nil
+                uploadFailed = !attachments.isEmpty
             }
             return
         }
 
-        if let image = queuedPreUploadImage {
-            queuedPreUploadImage = nil
-            preUploadTask?.cancel()
-            preUploadTask = Task { [weak self] in
-                guard let self else { return }
-                await self.uploadImageToComposer(image)
-            }
-        }
+        syncAttachments()
         let keepRunning = overlayVisible || isGenerating || isApplyingPromptEdit || speakingMessageID != nil || isUploadingImage
         Task { [weak self] in
             _ = try? await self?.callBridge("set-active", payload: keepRunning)
@@ -719,7 +747,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
             return
         }
         isUploadingImage = false
-        queuedPreUploadImage = nil
+        uploadFailed = !attachments.isEmpty
         errorBanner = "Couldn’t connect to Gemini: \(error.localizedDescription)"
     }
 

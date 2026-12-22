@@ -49,6 +49,25 @@ struct ComposerImage: Sendable {
         }.value
     }
 
+    @MainActor static func attachments(from pasteboard: NSPasteboard) -> [Self] {
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [
+            .urlReadingFileURLsOnly: true
+        ]) as? [URL], !urls.isEmpty {
+            return urls.compactMap { url in
+                if isImageFileURL(url) { return fromFileURL(url) }
+                guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey]),
+                      info.isRegularFile == true, let size = info.fileSize, size > 0, size <= maxByteCount,
+                      let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count <= maxByteCount else { return nil }
+                return Self(data: data, name: url.lastPathComponent,
+                            mimeType: info.contentType?.preferredMIMEType ?? "application/octet-stream")
+            }
+        }
+        if let items = pasteboard.pasteboardItems, items.count > 1 {
+            return items.compactMap { rawImage(from: $0) }
+        }
+        return fromPasteboard(pasteboard).map { [$0] } ?? []
+    }
+
     @MainActor static func fromClipboard(_ clipboard: NSPasteboard) -> Self? {
         fromPasteboard(clipboard)
     }
@@ -65,7 +84,17 @@ struct ComposerImage: Sendable {
             }
         }
 
-        // 2. Check raw PNG / JPEG / WebP / GIF data directly on the pasteboard
+        if let item = pasteboard.pasteboardItems?.first, let image = rawImage(from: item) {
+            return image
+        }
+        guard pasteboard.string(forType: .string)?.isEmpty != false,
+              let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage],
+              let tiff = images.first?.tiffRepresentation,
+              let png = pngData(from: tiff) else { return nil }
+        return Self(data: png, name: "Pasted.png", mimeType: "image/png")
+    }
+
+    @MainActor private static func rawImage(from pasteboard: NSPasteboardItem) -> Self? {
         if let png = pasteboard.data(forType: .png), png.count <= maxByteCount {
             return Self(data: png, name: "Pasted.png", mimeType: "image/png")
         }
@@ -93,23 +122,13 @@ struct ComposerImage: Sendable {
                let png = pngData(from: tiff) {
                 return Self(data: png, name: "Pasted.png", mimeType: "image/png")
             }
-            if let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage],
-               let first = images.first,
-               let tiff = first.tiffRepresentation,
-               let png = pngData(from: tiff) {
-                return Self(data: png, name: "Pasted.png", mimeType: "image/png")
-            }
         }
 
         return nil
     }
 
-    @MainActor static func canReadImage(from pasteboard: NSPasteboard) -> Bool {
-        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [
-            .urlReadingFileURLsOnly: true
-        ]) as? [URL], urls.contains(where: { isImageFileURL($0) }) {
-            return true
-        }
+    @MainActor static func canReadAttachment(from pasteboard: NSPasteboard) -> Bool {
+        if pasteboard.availableType(from: [.fileURL]) != nil { return true }
         let directTypes: Set<NSPasteboard.PasteboardType> = [
             .png,
             NSPasteboard.PasteboardType("public.jpeg"),

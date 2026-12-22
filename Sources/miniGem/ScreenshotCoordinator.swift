@@ -22,6 +22,7 @@ final class ScreenshotCoordinator {
                     return
                 }
                 let wasVisible = overlay.isVisible
+                let append = wasVisible && overlay.hasActiveDraftOrThread
                 if wasVisible { overlay.hide(restorePreviousApp: false) }
 
                 guard let data = try await captureRegion() else {
@@ -29,7 +30,12 @@ final class ScreenshotCoordinator {
                     return
                 }
                 try Task.checkCancellation()
-                overlay.showNewChatWithScreenshot(.screenshot(data))
+                if append {
+                    overlay.attachFiles([.screenshot(data)])
+                    overlay.show()
+                } else {
+                    overlay.showNewChatWithScreenshot(.screenshot(data))
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -107,8 +113,9 @@ final class ScreenshotCoordinator {
 
                 let image = ComposerImage.screenshot(data, ofApplication: app.localizedName ?? "")
 
-                if overlay.isVisible && overlay.isKeyWindow && overlay.hasActiveDraftOrThread {
-                    overlay.attachImage(image)
+                if overlay.isVisible && overlay.hasActiveDraftOrThread {
+                    overlay.attachFiles([image])
+                    if !overlay.isKeyWindow { overlay.show() }
                 } else {
                     overlay.showNewChatWithScreenshot(image)
                 }
