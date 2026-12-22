@@ -851,8 +851,48 @@
     }
   };
 
+  // Open WebKit's output before Gemini starts its playback clock. A wall-clock
+  // delay alone doesn't account for a cold device or the switch from dictation.
+  let outputWarmup = null;
+  const clickListen = async (button, current) => {
+    let context;
+    const close = () => {
+      if (outputWarmup !== close) return;
+      outputWarmup = null;
+      context.close().catch(() => {});
+    };
+    try {
+      context = new AudioContext();
+      outputWarmup = close;
+      const silence = context.createBufferSource();
+      silence.buffer = context.createBuffer(1, 128, context.sampleRate);
+      silence.loop = true;
+      silence.connect(context.destination);
+      silence.start();
+      context.resume().catch(close);
+      await wait(() => !current() || outputWarmup !== close || context.currentTime >= 0.2, 1000);
+    } catch {
+      // Listen still works on devices where Web Audio cannot open the output.
+      close();
+    }
+    try {
+      if (!current() || !button.isConnected || !usableControl(button)) return false;
+      clickControl(button);
+      // WKWebView counts even a silent AudioContext as playback. Release it
+      // before the native monitor starts sampling Gemini's media state.
+      if (outputWarmup === close) {
+        // The page's Pause button can appear before the first audio frame.
+        await sleep(400);
+      }
+      return true;
+    } finally {
+      close();
+    }
+  };
+
   const stopOfficialListen = () => {
     listenRequest++;
+    outputWarmup?.();
     closeListenMenu();
     const stopBtn = findActiveTtsStopButton();
     if (stopBtn) clickControl(stopBtn);
@@ -919,8 +959,7 @@
             const button = listenButton(el);
             if (!button) continue;
             if (isListen(el) || isListen(button)) {
-              button.click();
-              return '';
+              if (await clickListen(button, current) || !current()) return '';
             }
             if (el.matches(moreButtonSelector) || button.matches(moreButtonSelector)) more = button;
           }
@@ -941,9 +980,9 @@
                 .find(el => usableControl(el) && isListen(el));
             }, 1500);
             if (!current()) return '';
-            if (item?.click) {
+            if (item?.click && await clickListen(item, current)) {
+              if (!current()) return '';
               openListenMenu = null;
-              clickControl(item);
               return '';
             }
           } finally {
