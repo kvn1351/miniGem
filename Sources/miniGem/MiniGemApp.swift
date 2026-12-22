@@ -160,7 +160,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         themeController.onChange = { [weak self] mode, isDark, pushToWeb in
             guard let self else { return }
             self.window.appearance = mode.nsAppearance
-            self.backdrop.updateAppearance(isDark: isDark)
             self.overlay.applyAppearance(isDark: isDark)
             self.settingsController.applyAppearance(mode: mode)
             self.aboutController.applyAppearance(mode: mode)

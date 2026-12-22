@@ -4,32 +4,17 @@ import SwiftUI
 // MARK: - Main Window Native Translucent Sidebar Backdrop
 
 final class MainWindowBackdropView: NSView {
-    private var glassView: NSView?
-    private var fallbackVibrancy: NSVisualEffectView?
-
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
 
-        if #available(macOS 26.0, *) {
-            // Regular macOS Liquid Glass: creamy frosted blur that softens background windows
-            // while remaining visibly more translucent than standard .sidebar vibrancy.
-            let glass = NSGlassEffectView(frame: bounds)
-            glass.style = .regular
-            glass.cornerRadius = 0
-            glass.tintColor = NSColor.black.withAlphaComponent(0.16)
-            glass.autoresizingMask = [.width, .height]
-            addSubview(glass)
-            glassView = glass
-        } else {
-            let vfx = NSVisualEffectView(frame: bounds)
-            vfx.material = .hudWindow
-            vfx.blendingMode = .behindWindow
-            vfx.state = .followsWindowActiveState
-            vfx.autoresizingMask = [.width, .height]
-            addSubview(vfx)
-            fallbackVibrancy = vfx
-        }
+        // WebKit paints the opaque chat pane, keeping the sidebar edge in sync during resizing.
+        let sidebar = NSVisualEffectView(frame: bounds)
+        sidebar.material = .sidebar
+        sidebar.blendingMode = .behindWindow
+        sidebar.state = .active
+        sidebar.autoresizingMask = [.width, .height]
+        addSubview(sidebar)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -37,19 +22,7 @@ final class MainWindowBackdropView: NSView {
     func setEmbeddedWebView(_ webView: NSView) {
         webView.frame = bounds
         webView.autoresizingMask = [.width, .height]
-        if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView {
-            glass.contentView = webView
-        } else {
-            addSubview(webView)
-        }
-    }
-
-    func updateAppearance(isDark: Bool) {
-        if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView {
-            glass.tintColor = isDark
-                ? NSColor.black.withAlphaComponent(0.16)
-                : NSColor.white.withAlphaComponent(0.24)
-        }
+        addSubview(webView)
     }
 }
 
