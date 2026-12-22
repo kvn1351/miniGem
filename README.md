@@ -6,7 +6,7 @@ A lightweight, native macOS wrapper for Google Gemini with a Liquid Glass floati
 
 - **Native macOS Quick Assistant Overlay (`⌥Space`)** — Floating Liquid Glass panel across all Spaces (without stealing focus from or raising the main window) with magnetic horizontal center snapping and Force Touch trackpad haptics.
 - **Full Follow-Up Threads** — Reopen within two minutes to resume. After more than two minutes hidden, the overlay starts a new chat. Continue a thread in the full window with **Open in Gemini (`⌘O`)**.
-- **Voice Input & Official Listen** — `⌥Space` starts dictation immediately. Type to switch to keyboard input or press Escape to dismiss. Voice prompts play replies automatically using Gemini’s Listen voice.
+- **Voice Input & Official Listen** — `⌥Space` starts dictation immediately. Type or press Escape to stop dictation and keep your draft. Press Escape again to dismiss. Voice prompts play replies automatically using Gemini’s Listen voice.
 - **Instant Screenshot Capture** — Select an area (`⇧⌘2`) or capture the active application window (`⇧⌘3`) straight into a new overlay chat, plus clipboard paste (`⌘V`) and drag-and-drop image support.
 - **Refined Main Window** — Native translucent resizable macOS Liquid Glass sidebar, unified Notebooks/All scrolling with overlay scrollbar, clean code themes & typography, and synced System / Light / Dark appearance.
 - **Compact Main Window** — The main window keeps Gemini’s desktop layout until it reaches 720 points wide, then switches to a centered composer and a sidebar drawer.

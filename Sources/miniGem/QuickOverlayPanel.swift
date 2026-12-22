@@ -61,7 +61,10 @@ final class QuickOverlayController: ObservableObject {
 
         panel.onEscape = { [weak self] in
             guard let self else { return }
-            if self.editingPrompt != nil {
+            if self.speech.isActive {
+                self.speech.stop()
+                self.focusTrigger += 1
+            } else if self.editingPrompt != nil {
                 self.cancelPromptEdit()
             } else {
                 self.hide()

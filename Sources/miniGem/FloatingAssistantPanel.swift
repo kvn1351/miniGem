@@ -97,12 +97,12 @@ final class FloatingAssistantPanel: NSPanel {
             if handleCommandKeyEvent(event) {
                 return
             }
-            // Only dismiss on unmodified Escape when no IME composition is active
+            // Leave Escape to the input method during composition.
             if event.keyCode == 53,
                event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
                 let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
                 if !hasMarkedText {
-                    onEscape?()
+                    if !event.isARepeat { onEscape?() }
                     return
                 }
             }
