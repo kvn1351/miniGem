@@ -20,6 +20,50 @@ private final class MessageCopyStore: ObservableObject {
     }
 }
 
+private final class PromptHover: ObservableObject {
+    @Published var active = false
+}
+
+private struct PromptBubble: ViewModifier {
+    @StateObject private var hover = PromptHover()
+    @Environment(\.colorScheme) private var colorScheme
+    let canEdit: Bool
+    let edit: () -> Void
+
+    func body(content: Content) -> some View {
+        let showEdit = canEdit && hover.active
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        // Move the gutter inside the bubble on hover without reflowing the text.
+        content
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+            .padding(.leading, showEdit ? 22 : 0)
+            .background(shape.fill(Color.black.opacity(colorScheme == .dark ? 0.28 : 0.085)))
+            .overlay(shape.strokeBorder(
+                colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.09),
+                lineWidth: 0.75
+            ))
+            .overlay(alignment: .leading) {
+                if showEdit {
+                    Button(action: edit) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 4)
+                    .accessibilityLabel("Edit Prompt")
+                    .help("Edit and resend this prompt")
+                }
+            }
+            .contentShape(shape)
+            .onHover { hover.active = $0 }
+            .padding(.leading, showEdit ? 0 : 22)
+    }
+}
+
 struct QuickOverlayView: View {
     @ObservedObject var engine: GeminiOverlayEngine
     @ObservedObject var speech: SpeechInputController
@@ -279,17 +323,8 @@ struct QuickOverlayView: View {
     @ViewBuilder
     private func messageRow(_ msg: OverlayMessage) -> some View {
         if msg.role == .user {
-            HStack(alignment: .bottom, spacing: 8) {
-                Spacer(minLength: 40)
-                if msg.canEdit && editingPrompt == nil {
-                    HeaderIconButton(
-                        title: "Edit Prompt",
-                        systemImage: "pencil",
-                        helpText: "Edit and resend this prompt",
-                        action: { onBeginPromptEdit(msg) }
-                    )
-                    .disabled(engine.isGenerating || engine.isUploadingImage)
-                }
+            HStack(spacing: 0) {
+                Spacer(minLength: 18)
                 VStack(alignment: .trailing, spacing: 8) {
                     if let nsImage = msg.thumbnail {
                         Image(nsImage: nsImage)
@@ -314,25 +349,10 @@ struct QuickOverlayView: View {
                             .textSelection(.enabled)
                     }
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(
-                            colorScheme == .dark
-                                ? Color.black.opacity(0.28)
-                                : Color.black.opacity(0.085)
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(
-                            colorScheme == .dark
-                                ? Color.white.opacity(0.11)
-                                : Color.black.opacity(0.09),
-                            lineWidth: 0.75
-                        )
-                )
+                .modifier(PromptBubble(
+                    canEdit: msg.canEdit && editingPrompt == nil && !engine.isGenerating && !engine.isUploadingImage,
+                    edit: { onBeginPromptEdit(msg) }
+                ))
             }
         } else {
             VStack(alignment: .leading, spacing: 6) {
