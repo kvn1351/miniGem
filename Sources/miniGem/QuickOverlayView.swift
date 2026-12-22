@@ -508,9 +508,11 @@ struct QuickOverlayView: View {
                     .lineLimit(1)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.primary.opacity(0.9))
-                Text(engine.isUploadingImage ? "Attaching to new Gemini chat…" : "Ready — type or speak your prompt")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                if engine.isUploadingImage {
+                    Text("Uploading…")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer()
