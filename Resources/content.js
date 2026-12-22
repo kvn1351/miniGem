@@ -104,11 +104,33 @@
       background: transparent !important;
       box-shadow: none !important;
     }
+    .minigem-reply-listen { display: none; }
+    @media (width > ${compactWidth}px) {
+      .minigem-reply-listen {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        vertical-align: middle;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--gem-sys-color--on-surface-variant, currentColor);
+        cursor: pointer;
+      }
+      .minigem-reply-listen:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+      [data-minigem-listen-item] { display: none !important; }
+    }
+    [data-minigem-listen-opening] { opacity: 0 !important; }
+    .minigem-reply-listen,
     model-response message-actions .buttons-container-v2 gem-icon-button,
     message-content code-block .code-block-decoration .buttons gem-icon-button {
       opacity: .58;
       transition: opacity .15s ease;
     }
+    .minigem-reply-listen:hover, .minigem-reply-listen:focus-visible,
     model-response message-actions .buttons-container-v2 gem-icon-button:hover,
     model-response message-actions .buttons-container-v2 gem-icon-button:focus-within,
     message-content code-block .code-block-decoration .buttons gem-icon-button:hover,
@@ -1247,6 +1269,105 @@
     }
   };
 
+  // Keep Gemini's playback handler and per-reply menu ownership. The actual
+  // menu item only exists after Angular opens the corresponding More menu.
+  const replyActions = 'model-response message-actions';
+  const moreSelector = '[data-test-id="more-menu-button"] button, button[aria-label="Show more options" i], button[aria-label="More options" i]';
+  const listenItem = menu => [...menu.querySelectorAll('gem-menu-item, [role="menuitem"]')].find(item => {
+    const label = item.getAttribute('aria-label') || item.querySelector('.label')?.textContent || item.textContent;
+    return /^(listen|read aloud)$/i.test(label.trim());
+  });
+  const ownedMenu = more => document.getElementById(more.getAttribute('aria-controls') || more.getAttribute('aria-owns') || '');
+
+  const playReply = (button, more) => {
+    if (!more || button.disabled || more.disabled) return;
+    button.disabled = true;
+    let menu;
+    const finish = () => {
+      observer.disconnect();
+      clearTimeout(timeout);
+      button.disabled = false;
+      menu?.removeAttribute('data-minigem-listen-opening');
+    };
+    const select = () => {
+      if (!more.isConnected || compactLayout.matches) return finish();
+      const owned = ownedMenu(more);
+      if (!owned) return;
+      menu = owned;
+      menu.setAttribute('data-minigem-listen-opening', '');
+      const item = listenItem(menu);
+      if (!item || item.matches(':disabled, [aria-disabled="true"]')) return;
+      finish();
+      item.click();
+      button.focus({ preventScroll: true });
+    };
+    const observer = new MutationObserver(select);
+    const timeout = setTimeout(finish, 1500);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['aria-controls', 'aria-owns', 'disabled', 'aria-disabled'] });
+    if (more.getAttribute('aria-expanded') !== 'true') more.click();
+    select();
+  };
+
+  const syncReplyListen = actions => {
+    const more = actions.querySelector(moreSelector);
+    const existing = actions.querySelector('.minigem-reply-listen');
+    if (!more || actions.querySelector('button[aria-label="Listen" i]:not(.minigem-reply-listen), tts-control button')) {
+      existing?.remove();
+      return;
+    }
+    // More may be nested in a menu component. Insert at the same level as Copy.
+    let anchor = more.closest('gem-icon-button') || more;
+    const copy = actions.querySelector('button[aria-label="Copy" i]');
+    while (copy && anchor.parentElement !== actions && !anchor.parentElement.contains(copy)) {
+      anchor = anchor.parentElement;
+    }
+    if (existing && existing.nextElementSibling === anchor) return;
+    existing?.remove();
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'minigem-reply-listen';
+    button.title = 'Listen';
+    button.setAttribute('aria-label', 'Listen');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', 'M3 9h4l5-4v14l-5-4H3Z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.8');
+    path.setAttribute('stroke-linejoin', 'round');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.append(path);
+    button.append(svg);
+    button.addEventListener('click', () => playReply(button, actions.querySelector(moreSelector)));
+    anchor.before(button);
+  };
+  const replyObserver = new MutationObserver(records => {
+    const changed = new Set();
+    for (const record of records) {
+      const actions = record.target.closest(replyActions);
+      if (actions) changed.add(actions);
+      else for (const node of record.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.matches(replyActions)) changed.add(node);
+        node.querySelectorAll(replyActions).forEach(el => changed.add(el));
+      }
+    }
+    changed.forEach(syncReplyListen);
+  });
+  const updateReplyActions = () => {
+    replyObserver.disconnect();
+    if (compactLayout.matches) return;
+    document.querySelectorAll(replyActions).forEach(syncReplyListen);
+    replyObserver.observe(document.body, { childList: true, subtree: true });
+  };
+  compactLayout.addEventListener('change', updateReplyActions);
+  updateReplyActions();
+
   let settingsMenuFrame = 0;
   const syncSettingsMenus = () => {
     settingsMenuFrame = 0;
@@ -1254,6 +1375,13 @@
     try {
       document.querySelectorAll('[popover]:popover-open').forEach(p => menus.add(p));
     } catch (_) {}
+    if (!compactLayout.matches && menus.size) {
+      for (const more of document.querySelectorAll('message-actions button:is([aria-controls], [aria-owns])')) {
+        if (!more.matches(moreSelector) || !more.closest('message-actions').querySelector('.minigem-reply-listen')) continue;
+        const menu = ownedMenu(more);
+        if (menu) listenItem(menu)?.setAttribute('data-minigem-listen-item', '');
+      }
+    }
     for (const menu of menus) {
       hideOpenInMacAppItem(menu);
       injectSettingsMenuItem(menu);
