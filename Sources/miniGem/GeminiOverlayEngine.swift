@@ -54,6 +54,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     private let hostWindow: NSWindow
 
     private var hasLoadedOnce = false
+    private var newChatNavigation: WKNavigation?
     private var overlayVisible = false
     private var preUploadTask: Task<Void, Never>?
     private var preUploadCompleted = false
@@ -187,7 +188,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         isUploadingImage = image != nil
         queuedPreUploadImage = image
         hasLoadedOnce = true
-        webView.load(URLRequest(url: home))
+        isReady = false
+        newChatNavigation = webView.load(URLRequest(url: home))
     }
 
     func attachImage(_ image: ComposerImage) {
@@ -539,6 +541,8 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     // MARK: - WKScriptMessageHandler
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // The outgoing document may still publish its old thread until WebKit commits.
+        guard newChatNavigation == nil else { return }
         guard message.name == "overlayState", let dict = message.body as? [String: Any] else { return }
         let urlString = dict["url"] as? String ?? ""
         let isNewChat = dict["isNewChat"] as? Bool ?? true
@@ -689,6 +693,10 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
 
     // MARK: - WKNavigationDelegate
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        newChatNavigation = nil
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView.url?.host == home.host else {
             if let host = webView.url?.host?.lowercased(), host.hasPrefix("accounts.google.") {
@@ -719,6 +727,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if navigation === newChatNavigation { newChatNavigation = nil }
         handleNavigationError(error)
     }
 

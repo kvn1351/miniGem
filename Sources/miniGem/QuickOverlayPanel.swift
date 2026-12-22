@@ -31,6 +31,7 @@ final class QuickOverlayController: ObservableObject {
     private var hasPositionedOnce = false
     private var previousApp: NSRunningApplication?
     private var usedVoiceForDraft = false
+    private var hiddenAt: ContinuousClock.Instant?
 
     init() {
         panel = FloatingAssistantPanel(
@@ -195,6 +196,9 @@ final class QuickOverlayController: ObservableObject {
     }
 
     func show() {
+        if let hiddenAt, hiddenAt.duration(to: .now) > .seconds(120) {
+            startNewChat()
+        }
         engine.warmUpIfNeeded()
         rememberPreviousApp()
         positionOnActiveScreenIfNeeded()
@@ -221,6 +225,7 @@ final class QuickOverlayController: ObservableObject {
     }
 
     private func activatePanelOnly() {
+        hiddenAt = nil
         let wasInactive = !NSApp.isActive
         if wasInactive {
             onWillActivateOverlayOnly?()
@@ -325,6 +330,7 @@ final class QuickOverlayController: ObservableObject {
     }
 
     func hide(restorePreviousApp: Bool = true) {
+        if isPanelVisible { hiddenAt = .now }
         speech.stop()
         engine.stopListening()
         isPanelVisible = false
