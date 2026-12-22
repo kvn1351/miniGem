@@ -562,13 +562,11 @@ private struct MarkdownTableView: View {
     let rows: [[String]]
     let onOpenLink: (URL) -> Void
 
-    private var columnCount: Int {
-        max(headers.count, rows.map(\.count).max() ?? 0)
-    }
+    private var columnCount: Int { headers.count }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+            Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow {
                     ForEach(0..<columnCount, id: \.self) { col in
                         MarkdownThreadView.inlineMarkdownView(
@@ -597,7 +595,12 @@ private struct MarkdownTableView: View {
                     }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             .padding(10)
+            // Give the grid a finite width so prose wraps. Only wide tables need to scroll.
+            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
+                max(width, CGFloat(columnCount) * 132)
+            }
         }
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.primary.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.09), lineWidth: 0.75))
