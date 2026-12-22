@@ -938,6 +938,8 @@
     // Use the same turn order as the overlay transcript. Never substitute the latest reply.
     let deadline = Date.now() + 8000;
     let revealed = null;
+    let revealedHeight = 0;
+    let revealedContent = null;
     let streamingMenu = null;
     while (current() && Date.now() < deadline) {
       // Gemini can replace both the pending turn and its footer during generation.
@@ -949,7 +951,16 @@
       if (reply) {
         const footers = turn.querySelectorAll(responseFooterSelector);
         const target = [...footers].reverse().find(el => el.getClientRects().length) || reply;
-        if (target !== revealed || target.getBoundingClientRect().top > innerHeight) {
+        // A streaming reply grows downwards. Its top can stay above the viewport
+        // while the deferred action row moves below the chat's nested scrollport.
+        const content = reply.querySelector('message-content');
+        const height = reply.scrollHeight;
+        const rect = target.getBoundingClientRect();
+        if (target !== revealed || content !== revealedContent || height !== revealedHeight ||
+            rect.top > innerHeight || rect.bottom < 0) {
+          if (height !== revealedHeight || content !== revealedContent) deadline = Date.now() + 8000;
+          revealedHeight = height;
+          revealedContent = content;
           target.scrollIntoView({ block: target === reply ? 'end' : 'center', behavior: 'instant' });
           target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
           revealed = target;
