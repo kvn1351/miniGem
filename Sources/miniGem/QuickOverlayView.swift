@@ -258,27 +258,20 @@ struct QuickOverlayView: View {
     private var threadScrollView: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                // Measure actual row heights: a lazy estimate based on a long answer can
+                // put the next short turn well beyond the visible transcript.
+                VStack(alignment: .leading, spacing: 14) {
                     ForEach(engine.messages) { msg in
                         messageRow(msg)
                             .id(msg.id)
                     }
-                    Color.clear
-                        .frame(height: 2)
-                        .id("bottom-anchor")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
             }
-            .onChange(of: engine.messages.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
-                }
-            }
-            .onChange(of: engine.messages.last?.isThinking) { _, isThinking in
-                if isThinking == false {
-                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
-                }
+            .onChange(of: engine.messages.last?.turnIndex) { _, _ in
+                guard let last = engine.messages.last else { return }
+                proxy.scrollTo(last.id)
             }
         }
     }
