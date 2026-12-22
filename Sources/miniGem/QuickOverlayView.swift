@@ -504,7 +504,8 @@ struct QuickOverlayView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(image.name)
+                Text(image.displayTitle ?? image.name)
+                    .lineLimit(1)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.primary.opacity(0.9))
                 Text(engine.isUploadingImage ? "Attaching to new Gemini chat…" : "Ready — type or speak your prompt")

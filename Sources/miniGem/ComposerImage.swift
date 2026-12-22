@@ -18,8 +18,20 @@ struct ComposerImage: Sendable {
     let name: String
     let mimeType: String
 
-    static func screenshot(_ data: Data, name: String = "Screenshot.png") -> Self {
-        Self(data: data, name: name, mimeType: "image/png")
+    private(set) var displayTitle: String?
+
+    static func screenshot(_ data: Data, ofApplication appName: String? = nil) -> Self {
+        guard let appName else {
+            return Self(data: data, name: "Screenshot.png", mimeType: "image/png")
+        }
+        let title = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return Self(
+            data: data,
+            name: base.isEmpty ? "Screenshot.png" : "\(base).png",
+            mimeType: "image/png",
+            displayTitle: title.isEmpty ? "App screenshot" : "Screenshot of \(title)"
+        )
     }
 
     func bridgePayload() -> [String: String] {

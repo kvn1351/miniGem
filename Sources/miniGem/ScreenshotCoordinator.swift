@@ -105,12 +105,7 @@ final class ScreenshotCoordinator {
                 let data = try await captureWindow(windowID: windowID)
                 try Task.checkCancellation()
 
-                let safeBase = appName
-                    .replacingOccurrences(of: "/", with: "-")
-                    .replacingOccurrences(of: ":", with: "-")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let filename = safeBase.isEmpty ? "Screenshot.png" : "\(safeBase).png"
-                let image = ComposerImage.screenshot(data, name: filename)
+                let image = ComposerImage.screenshot(data, ofApplication: app.localizedName ?? "")
 
                 if overlay.isVisible && overlay.isKeyWindow && overlay.hasActiveDraftOrThread {
                     overlay.attachImage(image)
