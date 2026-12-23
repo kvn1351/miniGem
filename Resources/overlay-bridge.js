@@ -30,6 +30,7 @@
     const candidates = [
       document.querySelector('button[aria-label="Stop response"]'),
       document.querySelector('button[aria-label*="Stop generating" i]'),
+      document.querySelector('button.send-button.stop'),
       document.querySelector('button.stop-button'),
       document.querySelector('button[data-test-id="stop-button"]'),
     ];
@@ -718,11 +719,33 @@
     return md;
   };
 
+  const replyText = (model, streaming) => {
+    // A pending placeholder can coexist with the mounted answer. Never let an
+    // empty or hidden first panel mask a later response in the same turn.
+    const contents = model.querySelectorAll('message-content');
+    const panels = contents.length ? contents : model.querySelectorAll('.markdown-main-panel');
+    for (const content of panels) {
+      if (content.closest('[hidden], [aria-hidden="true"], thinking-overlay, model-thoughts')) continue;
+      const panels = content.querySelectorAll('.markdown-main-panel, .markdown');
+      if (!panels.length) {
+        const markdown = extractPanelMarkdownCached(content, streaming);
+        if (markdown) return markdown;
+      }
+      for (const panel of panels) {
+        if (panel.closest('[hidden], [aria-hidden="true"]')) continue;
+        const markdown = extractPanelMarkdownCached(panel, streaming);
+        if (markdown) return markdown;
+      }
+    }
+    return '';
+  };
+
   const extractTurns = () => {
     const containers = [...document.querySelectorAll('.conversation-container')];
     const turns = [];
-    const generating = Boolean(stopButton())
-      || Boolean(document.querySelector('pending-request.conversation-container, thinking-dots-animation'));
+    const latest = containers.at(-1);
+    const pending = latest?.matches('pending-request') ? latest : latest?.querySelector('thinking-dots-animation');
+    const generating = Boolean(stopButton() || pending?.getClientRects().length);
 
     containers.forEach((container, index) => {
       const userEl = container.querySelector('user-query');
@@ -743,17 +766,16 @@
         }
       }
 
-      const modelEl = container.querySelector('model-response');
-      const pendingDots = container.matches('pending-request') || Boolean(container.querySelector('thinking-dots-animation'));
-      if (modelEl || pendingDots) {
-        const panel = modelEl?.querySelector('message-content .markdown-main-panel')
-          || modelEl?.querySelector('message-content .markdown')
-          || modelEl?.querySelector('message-content');
+      const models = container.querySelectorAll('model-response');
+      if (models.length || (container === latest && generating)) {
         const isLast = index === containers.length - 1;
         const streamingThis = isLast && generating;
-        const md = extractPanelMarkdownCached(panel, streamingThis);
+        let md = '';
+        for (let i = models.length - 1; i >= 0 && !md; i--) {
+          md = replyText(models[i], streamingThis);
+        }
         const thinkingThis = streamingThis && !md;
-        if (md || streamingThis || pendingDots) {
+        if (md || streamingThis) {
           turns.push({
             id: `a-${index}`,
             turnIndex: index,
@@ -1098,10 +1120,11 @@
   const schedulePush = () => {
     if (scheduled) return;
     scheduled = true;
-    requestAnimationFrame(() => {
+    // Occluded WebKit windows may stop delivering animation frames altogether.
+    setTimeout(() => {
       scheduled = false;
       pushState(false);
-    });
+    }, 50);
   };
 
   const startObserving = () => {
