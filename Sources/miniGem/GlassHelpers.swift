@@ -62,7 +62,7 @@ struct SiriGlowOverlay: View {
 
     var body: some View {
         if mode != .idle && isVisible {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+            TimelineView(.animation(minimumInterval: mode == .thinking ? 1.0 / 15 : 1.0 / 60, paused: reduceMotion)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 let speed: Double = mode == .listening ? 125 : 58
                 // Independent modulo-360 phases prevent the counter-rotating aura from snapping on wrap
