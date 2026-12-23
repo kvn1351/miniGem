@@ -4,8 +4,17 @@ import WebKit
 
 enum GeminiPolicy {
     static let homeURL = URL(string: "https://gemini.google.com/app")!
-    static let safariUserAgentAppName = "Version/18.4 Safari/605.1.15"
-    static let fullSafariUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15"
+    // WebKit supplies the platform and engine tokens. Match Safari's browser
+    // version in both web views and in the image proxy, including redirects.
+    static let safariUserAgentAppName: String = {
+        let safari = Bundle(path: "/Applications/Safari.app")
+        let installed = safari?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let fallback = os.majorVersion >= 26 ? "\(os.majorVersion).\(os.minorVersion)" : "18.4"
+        let version = installed?.split(separator: ".").prefix(2).joined(separator: ".") ?? fallback
+        return "Version/\(version) Safari/605.1.15"
+    }()
+    static let fullSafariUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) \(safariUserAgentAppName)"
 
     private static func isGoogleCountryHost(_ host: String, prefix: String) -> Bool {
         guard host.hasPrefix(prefix) else { return false }
