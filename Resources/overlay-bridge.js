@@ -883,13 +883,18 @@
     return button && usableControl(button) ? button : null;
   };
 
-  const findReplyMoreButton = turn => {
-    for (const el of turn.querySelectorAll(moreButtonSelector)) {
-      if (el.closest('user-query, message-content')) continue;
-      const button = listenButton(el);
-      if (button) return button;
+  // Gemini listens for non-bubbling enter events on the turn boundary, not
+  // just mouseover on the buttons. The backing window never gets a real hover.
+  const revealReplyActions = (turn, reply, target) => {
+    target.scrollIntoView({ block: target === turn ? 'end' : 'center', behavior: 'instant' });
+    const rect = target.getBoundingClientRect();
+    const position = { clientX: rect.left + rect.width / 2, clientY: rect.bottom - 1 };
+    const boundary = reply.closest('.message-actions-hover-boundary') || turn;
+    for (const node of new Set([boundary, reply, target])) {
+      node.dispatchEvent(new PointerEvent('pointerenter', { ...position, pointerType: 'mouse' }));
+      node.dispatchEvent(new MouseEvent('mouseenter', position));
     }
-    return null;
+    target.dispatchEvent(new MouseEvent('mouseover', { ...position, bubbles: true }));
   };
 
   const startOfficialListen = async (turnIndex) => {
@@ -915,6 +920,7 @@
     let revealed = null;
     let revealedHeight = 0;
     let revealedContent = null;
+    let wasStreaming = false;
     let streamingMenu = null;
     let failure = 'Gemini didn’t load this reply’s toolbar.';
     while (current() && Date.now() < deadline) {
@@ -925,31 +931,44 @@
       if (streaming) deadline = Date.now() + 8000;
       const reply = turn?.querySelector('model-response');
       if (reply) {
-        const footers = turn.querySelectorAll(responseFooterSelector);
-        const target = [...footers].reverse().find(el => el.getClientRects().length) || reply;
-        // A streaming reply grows downwards. Its top can stay above the viewport
-        // while the deferred action row moves below the chat's nested scrollport.
+        // User prompts and embedded cards can have their own .buttons-container-v2.
+        // Scrolling to those keeps the reply's deferred actions outside the viewport.
+        const footers = [...turn.querySelectorAll(responseFooterSelector)]
+          .filter(el => !el.closest('user-query, message-content'));
+        const target = footers.find(el => el.matches('message-actions') && el.getClientRects().length)
+          || footers.find(el => el.getClientRects().length) || turn;
         const content = reply.querySelector('message-content');
-        const height = reply.scrollHeight;
+        const height = turn.scrollHeight;
         const rect = target.getBoundingClientRect();
+        const history = turn.closest('infinite-scroller, [data-test-id="chat-history-container"]');
+        const bounds = history?.getBoundingClientRect();
+        const outside = rect.bottom <= (bounds?.top ?? 0) || rect.top >= (bounds?.bottom ?? innerHeight)
+          || (target === turn && rect.bottom > (bounds?.bottom ?? innerHeight) + 1);
         if (target !== revealed || content !== revealedContent || height !== revealedHeight ||
-            rect.top > innerHeight || rect.bottom < 0) {
+            outside || (wasStreaming && !streaming)) {
           if (height !== revealedHeight || content !== revealedContent) deadline = Date.now() + 8000;
           revealedHeight = height;
           revealedContent = content;
-          target.scrollIntoView({ block: target === reply ? 'end' : 'center', behavior: 'instant' });
-          if (target === reply && !footers.length) {
-            // A deferred footer can be a sibling just beyond the end of model-response.
-            const tail = reply.nextElementSibling || turn;
-            tail.scrollIntoView({ block: tail === turn ? 'end' : 'center', behavior: 'instant' });
-          }
-          target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          revealReplyActions(turn, reply, target);
           revealed = target;
         }
-        let more = findReplyMoreButton(turn);
-        if (footers.length && !more) failure = 'Gemini’s reply toolbar has no enabled More or Listen button.';
+        wasStreaming = streaming;
+        let more = null;
+        for (const el of turn.querySelectorAll(moreButtonSelector)) {
+          if (el.closest('user-query, message-content')) continue;
+          more = listenButton(el);
+          if (more) break;
+        }
+        if (!more) {
+          const actions = footers.find(el => el.matches('message-actions'));
+          failure = !actions ? 'Gemini didn’t load this reply’s action row.'
+            : !actions.getClientRects().length ? 'Gemini kept this reply’s action row hidden.'
+            : actions.querySelector(moreButtonSelector) ? 'Gemini’s More button stayed hidden or disabled.'
+            : 'Gemini’s reply actions didn’t include More or Listen.';
+        }
         for (const footer of footers) {
           for (const el of queryAllDeep(footer, `button, gem-icon-button, [role="button"], ${moreButtonSelector}`)) {
+            if (el.closest('user-query, message-content')) continue;
             const button = listenButton(el);
             if (!button) continue;
             if (isListen(el) || isListen(button)) {
