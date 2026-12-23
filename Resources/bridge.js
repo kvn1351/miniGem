@@ -1332,7 +1332,22 @@
     });
   };
 
+  const darkAppearance = matchMedia('(prefers-color-scheme: dark)');
+  const syncPageTheme = () => {
+    // A route change can restore stale classes while Gemini mounts the conversation.
+    const dark = darkAppearance.matches;
+    const mode = dark ? 'dark' : 'light';
+    document.documentElement.style.colorScheme = mode;
+    for (const host of [document.documentElement, document.body]) {
+      if (!host) continue;
+      host.classList.toggle('dark-theme', dark);
+      host.classList.toggle('light-theme', !dark);
+    }
+    if (document.body && document.body.dataset.theme !== mode) document.body.dataset.theme = mode;
+  };
+
   const observeLayout = () => {
+    syncPageTheme();
     applyGlassSidebar();
     const ro = new ResizeObserver(scheduleLayout);
     if (document.documentElement) ro.observe(document.documentElement);
@@ -1372,6 +1387,7 @@
 
     // Observe ONLY class and data-theme on <html> and <body> (never 'style', so 60fps sidebar CSS-variable drag never triggers hit-tests!)
     const themeMo = new MutationObserver(() => {
+      syncPageTheme();
       cachedTheme = null;
       clearedCheckedNodes = new WeakSet();
       scheduleLayout();
@@ -1405,7 +1421,10 @@
     }, true);
 
     window.addEventListener('resize', scheduleLayout, { passive: true });
-    window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener('change', () => {
+    darkAppearance.addEventListener('change', () => {
+      syncPageTheme();
+      document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
+      document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
       cachedTheme = null;
       clearedCheckedNodes = new WeakSet();
       scheduleLayout();
@@ -1565,54 +1584,9 @@
     window.webkit?.messageHandlers?.miniGemWindowDrag?.postMessage({});
   }, true);
 
-  const applyThemeClasses = (payload) => {
-    const mode = typeof payload === 'string' ? payload : payload?.mode;
-    const followSystem = typeof payload === 'object' && payload !== null ? Boolean(payload.followSystem) : false;
-    if (mode !== 'dark' && mode !== 'light') return;
-    const dark = mode === 'dark';
-    try {
-      localStorage.setItem('Bard-Color-Theme', dark ? 'Bard-Dark-Theme' : 'Bard-Light-Theme');
-      if (followSystem) {
-        localStorage.removeItem('minigem:theme');
-      } else {
-        localStorage.setItem('minigem:theme', mode);
-      }
-    } catch (_) {}
-    document.documentElement.style.colorScheme = mode;
-    document.documentElement.classList.toggle('dark-theme', dark);
-    document.documentElement.classList.toggle('light-theme', !dark);
-    if (document.body) {
-      document.body.classList.toggle('dark-theme', dark);
-      document.body.classList.toggle('light-theme', !dark);
-      document.body.setAttribute('data-theme', mode);
-    }
-    // Reset cached sidebar surface colors so light/dark swap re-evaluates cleanly
-    document.querySelectorAll('[data-minigem-glass-clear="1"]').forEach(el => el.removeAttribute('data-minigem-glass-clear'));
-    document.querySelectorAll('[data-minigem-gradient-clear="1"]').forEach(el => el.removeAttribute('data-minigem-gradient-clear'));
-    cachedTheme = null;
-    clearedCheckedNodes = new WeakSet();
-    syncThemeSurfaceCSS(true);
-    requestAnimationFrame(() => {
-      applyGlassSidebar();
-      setTimeout(applyGlassSidebar, 150);
-    });
-  };
-
-  // Re-apply saved explicit miniGem theme preference immediately if user chose fixed Dark/Light mode
-  try {
-    const savedTheme = localStorage.getItem('minigem:theme');
-    if (savedTheme === 'dark' || savedTheme === 'light') {
-      applyThemeClasses({ mode: savedTheme, followSystem: false });
-    }
-  } catch (_) {}
-
   let openSettings;
   const chrome = { runtime: { onMessage: { addListener(fn) { openSettings = fn; } } } };
   globalThis.miniGem = async (action, value) => {
-    if (action === 'set-theme') {
-      applyThemeClasses(value);
-      return '';
-    }
     if (action === 'get-settings') {
       const bridge = globalThis.__miniGemSettingsBridge;
       if (!bridge) return '';

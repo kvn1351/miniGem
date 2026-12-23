@@ -10,7 +10,7 @@ final class ThemeController {
     private(set) var isDark: Bool
     private var systemThemeObserver: NSObjectProtocol?
 
-    var onChange: ((_ mode: AppThemeMode, _ isDark: Bool, _ pushToWeb: Bool) -> Void)?
+    var onChange: ((_ mode: AppThemeMode, _ isDark: Bool) -> Void)?
 
     init() {
         let saved = UserDefaults.standard.string(forKey: Self.defaultsKey).flatMap(AppThemeMode.init(rawValue:)) ?? .system
@@ -24,7 +24,7 @@ final class ThemeController {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.mode == .system else { return }
-                self.apply(.system, persist: false, pushToWeb: true)
+                self.apply(.system, persist: false)
             }
         }
     }
@@ -35,27 +35,19 @@ final class ThemeController {
         }
     }
 
-    func setMode(_ next: AppThemeMode, pushToWeb: Bool = true) {
-        apply(next, persist: true, pushToWeb: pushToWeb)
+    func setMode(_ next: AppThemeMode) {
+        apply(next, persist: true)
     }
 
     func toggleLightDark() {
-        setMode(isDark ? .light : .dark, pushToWeb: true)
+        setMode(isDark ? .light : .dark)
     }
 
     func applyInitial() {
-        apply(mode, persist: false, pushToWeb: false)
+        apply(mode, persist: false)
     }
 
-    /// Payload sent to bridge.js `set-theme`: includes whether to follow system so `localStorage` doesn't freeze stale overrides.
-    var webThemePayload: [String: Any] {
-        [
-            "mode": isDark ? "dark" : "light",
-            "followSystem": mode == .system,
-        ]
-    }
-
-    private func apply(_ next: AppThemeMode, persist: Bool, pushToWeb: Bool) {
+    private func apply(_ next: AppThemeMode, persist: Bool) {
         mode = next
         if persist {
             UserDefaults.standard.set(next.rawValue, forKey: Self.defaultsKey)
@@ -63,7 +55,7 @@ final class ThemeController {
         let resolvedDark = Self.resolveDark(for: next)
         isDark = resolvedDark
         NSApp.appearance = next.nsAppearance
-        onChange?(next, resolvedDark, pushToWeb)
+        onChange?(next, resolvedDark)
     }
 
     private static func resolveDark(for mode: AppThemeMode) -> Bool {

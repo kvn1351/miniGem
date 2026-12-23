@@ -89,6 +89,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     private func installWebScripts() {
         let controller = web.configuration.userContentController
+        // Let Gemini follow WebKit's appearance from bootstrap, before it caches a fixed theme.
+        let followAppearance = """
+        if (location.origin === 'https://gemini.google.com') {
+          try {
+            localStorage.removeItem('Bard-Color-Theme');
+            localStorage.removeItem('minigem:theme');
+          } catch (_) {}
+        }
+        """
+        controller.addUserScript(WKUserScript(source: followAppearance, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
         if let bridge = GeminiPolicy.loadBundledScript("bridge"),
            let content = GeminiPolicy.loadBundledScript("content"),
            let compact = GeminiPolicy.loadBundledScript("compact") {
@@ -157,17 +167,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             self?.toggleTheme()
         }
 
-        themeController.onChange = { [weak self] mode, isDark, pushToWeb in
+        themeController.onChange = { [weak self] mode, isDark in
             guard let self else { return }
             self.window.appearance = mode.nsAppearance
+            self.web.appearance = mode.nsAppearance
             self.overlay.applyAppearance(isDark: isDark)
             self.settingsController.applyAppearance(mode: mode)
             self.aboutController.applyAppearance(mode: mode)
             self.settingsStore.syncThemeMode(mode)
             self.updateThemeButtonIcon()
-            if pushToWeb {
-                self.pushThemeToWeb()
-            }
         }
 
         overlay.onOpenInMainWindow = { [weak self] url in
@@ -200,7 +208,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             self?.enqueueSettingsPatch(patch)
         }
         settingsStore.onSetThemeMode = { [weak self] mode in
-            self?.themeController.setMode(mode, pushToWeb: true)
+            self?.themeController.setMode(mode)
         }
 
         screenshots.onRequirePermission = { [weak self] in
@@ -394,19 +402,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                 || patch["overlayCustomDefaults"] != nil || patch["overlayModel"] != nil || patch["overlayThinking"] != nil {
                 self.overlay.engine.applyModelDefaults()
             }
-        }
-    }
-
-    private func pushThemeToWeb() {
-        let payload = themeController.webThemePayload
-        Task { [weak self] in
-            guard let self else { return }
-            _ = try? await self.web.callAsyncJavaScript(
-                "return await globalThis.miniGem('set-theme', value)",
-                arguments: ["value": payload],
-                in: nil,
-                contentWorld: self.world
-            )
         }
     }
 
@@ -616,9 +611,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let host = webView.url?.host
-        if host == home.host {
-            pushThemeToWeb()
-        } else {
+        if host != home.host {
             themeButton?.isHidden = false
         }
         // Only reload the overlay session after sign-in if the overlay was actually signed out
