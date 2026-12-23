@@ -25,17 +25,25 @@ final class QuickOverlayController: ObservableObject {
     var onDidActivateOverlayOnly: (() -> Void)?
 
     private let panel: FloatingAssistantPanel
-    private let panelWidth: CGFloat = 620
+    private var panelWidth: CGFloat
+    private var composerHeight: CGFloat? = 66
+    private var heightKey: String { composerHeight == nil ? "miniGemThreadHeight" : "miniGemComposerHeight" }
+    private var preferredHeight: CGFloat {
+        let saved = UserDefaults.standard.double(forKey: heightKey)
+        return max(composerHeight ?? 320, saved > 0 ? saved : (composerHeight ?? 520))
+    }
     private let panelCornerRadius: CGFloat = 26
-    private var currentHeight: CGFloat = 66
     private var hasPositionedOnce = false
     private var previousApp: NSRunningApplication?
     private var usedVoiceForDraft = false
     private var hiddenAt: ContinuousClock.Instant?
 
     init() {
+        let savedWidth = UserDefaults.standard.double(forKey: "miniGemPanelWidth")
+        panelWidth = savedWidth > 0 ? max(420, savedWidth) : 620
+        let initialHeight = max(66, UserDefaults.standard.double(forKey: "miniGemComposerHeight"))
         panel = FloatingAssistantPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 66),
+            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: initialHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -50,6 +58,17 @@ final class QuickOverlayController: ObservableObject {
         panel.isMovableByWindowBackground = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
+        panel.onResizeEnd = { [weak self] old, new in
+            guard let self else { return }
+            if old.width != new.width {
+                self.panelWidth = new.width
+                UserDefaults.standard.set(new.width, forKey: "miniGemPanelWidth")
+            }
+            if old.height != new.height {
+                UserDefaults.standard.set(new.height, forKey: self.heightKey)
+            }
+            self.panel.invalidateShadow()
+        }
 
         speech.onTranscriptUpdate = { [weak self] text in
             guard let self else { return }
@@ -101,7 +120,7 @@ final class QuickOverlayController: ObservableObject {
 
         let rootView = QuickOverlayHostView(controller: self)
         let host = NSHostingView(rootView: rootView)
-        let initialBounds = NSRect(x: 0, y: 0, width: panelWidth, height: currentHeight)
+        let initialBounds = NSRect(origin: .zero, size: panel.frame.size)
         host.translatesAutoresizingMaskIntoConstraints = true
         host.autoresizingMask = [.width, .height]
         host.frame = initialBounds
@@ -354,28 +373,26 @@ final class QuickOverlayController: ObservableObject {
         }
     }
 
-    fileprivate func updateHeight(_ newHeight: CGFloat) {
-        let clamped = min(max(newHeight, 66), 540)
-        guard abs(clamped - currentHeight) > 1 else { return }
+    fileprivate func updateHeight(_ newHeight: CGFloat?) {
+        composerHeight = newHeight
+        panel.resizeMinimum.height = newHeight ?? 320
+        guard !panel.isResizing else { return }
+        let available = (panel.screen ?? activeScreen())?.visibleFrame.height ?? preferredHeight
+        let clamped = min(preferredHeight, available)
+        guard abs(clamped - panel.frame.height) > 1 else { return }
         let oldFrame = panel.frame
         let topY = oldFrame.maxY
-        currentHeight = clamped
 
         var nextFrame = NSRect(
             x: oldFrame.origin.x,
             y: topY - clamped,
-            width: panelWidth,
+            width: oldFrame.width,
             height: clamped
         )
 
         if let screen = panel.screen ?? activeScreen() {
             let visible = screen.visibleFrame
-            if nextFrame.minY < visible.minY + 16 {
-                nextFrame.origin.y = visible.minY + 16
-            }
-            if nextFrame.maxY > visible.maxY - 12 {
-                nextFrame.origin.y = visible.maxY - 12 - clamped
-            }
+            nextFrame.origin.y = max(visible.minY, min(visible.maxY - clamped, nextFrame.minY))
         }
 
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -392,14 +409,17 @@ final class QuickOverlayController: ObservableObject {
     private func positionOnActiveScreenIfNeeded() {
         let screen = activeScreen()
         guard let visible = screen?.visibleFrame else { return }
-        // Preserve user's dragged position if it's still cleanly on the active display; otherwise center Spotlight-style
-        if hasPositionedOnce && visible.intersects(panel.frame.insetBy(dx: 40, dy: 20)) {
-            return
-        }
-        let x = round(visible.midX - panelWidth / 2)
-        let topY = round(visible.maxY - min(180, visible.height * 0.20))
-        let y = max(visible.minY + 24, topY - currentHeight)
-        panel.setFrame(NSRect(x: x, y: y, width: panelWidth, height: currentHeight), display: true)
+        let width = min(panelWidth, visible.width)
+        let height = min(preferredHeight, visible.height)
+        let preserve = hasPositionedOnce && visible.intersects(panel.frame.insetBy(dx: 40, dy: 20))
+        let x = preserve ? panel.frame.midX - width / 2 : round(visible.midX - width / 2)
+        let top = preserve ? panel.frame.maxY : round(visible.maxY - min(180, visible.height * 0.20))
+        let next = NSRect(
+            x: max(visible.minX, min(x, visible.maxX - width)),
+            y: max(visible.minY, min(top - height, visible.maxY - height)),
+            width: width, height: height
+        )
+        if next != panel.frame { panel.setFrame(next, display: true) }
         hasPositionedOnce = true
     }
 

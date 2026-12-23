@@ -88,7 +88,7 @@ struct QuickOverlayView: View {
     let onOpenLink: (URL) -> Void
     let onSignIn: () -> Void
     let onClose: () -> Void
-    let onHeightChange: (CGFloat) -> Void
+    let onHeightChange: (CGFloat?) -> Void
 
     @StateObject private var copyStore = MessageCopyStore()
     @Environment(\.colorScheme) private var colorScheme
@@ -121,10 +121,9 @@ struct QuickOverlayView: View {
         return min(max(total, 1), 4)
     }
 
-    private var targetHeight: CGFloat {
-        if hasThread {
-            return 520
-        }
+    // A conversation uses the user's saved height; the empty composer grows to fit.
+    private var targetHeight: CGFloat? {
+        if hasThread { return nil }
         let extraComposerHeight = CGFloat(estimatedComposerLines - 1) * 25
         var height: CGFloat = 66 + extraComposerHeight
         if hasAttachment { height += 68 }

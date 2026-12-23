@@ -1,5 +1,30 @@
 import AppKit
 
+private enum ResizeCorner: CaseIterable {
+    case topLeft, topRight, bottomLeft, bottomRight
+
+    var left: Bool { self == .topLeft || self == .bottomLeft }
+    var top: Bool { self == .topLeft || self == .topRight }
+
+    func rect(in size: NSSize) -> NSRect {
+        let side: CGFloat = 18
+        return NSRect(x: left ? 0 : size.width - side, y: top ? size.height - side : 0, width: side, height: side)
+    }
+
+    var cursor: NSCursor {
+        if #available(macOS 15, *) {
+            let position: NSCursor.FrameResizePosition = switch self {
+            case .topLeft: .topLeft
+            case .topRight: .topRight
+            case .bottomLeft: .bottomLeft
+            case .bottomRight: .bottomRight
+            }
+            return .frameResize(position: position, directions: .all)
+        }
+        return .crosshair
+    }
+}
+
 final class ImageDropContainerView: NSView {
     var onDragStateChanged: ((Bool) -> Void)?
     var onFilesDropped: (([ComposerImage]) -> Void)?
@@ -12,6 +37,13 @@ final class ImageDropContainerView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for corner in ResizeCorner.allCases {
+            addCursorRect(corner.rect(in: bounds.size), cursor: corner.cursor)
+        }
+    }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         canAcceptCurrentDrag = ComposerImage.canReadAttachment(from: sender.draggingPasteboard)
@@ -52,6 +84,10 @@ final class FloatingAssistantPanel: NSPanel {
     var onToggleThemeShortcut: (() -> Void)?
     var onOpenSettingsShortcut: (() -> Void)?
     var matchesToggleThemeEvent: ((NSEvent) -> Bool)?
+    var onResizeEnd: ((NSSize, NSSize) -> Void)?
+    var resizeMinimum = NSSize(width: 420, height: 66)
+    private var resizeStart: (corner: ResizeCorner, mouse: NSPoint, frame: NSRect)?
+    var isResizing: Bool { resizeStart != nil }
 
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint = .zero
@@ -80,6 +116,10 @@ final class FloatingAssistantPanel: NSPanel {
     }
 
     private func resetDragState() {
+        if let start = resizeStart {
+            resizeStart = nil
+            if frame.size != start.frame.size { onResizeEnd?(start.frame.size, frame.size) }
+        }
         dragStartMouse = nil
         isDraggingWindow = false
         isSnappedToCenter = false
@@ -111,6 +151,11 @@ final class FloatingAssistantPanel: NSPanel {
 
         switch event.type {
         case .leftMouseDown:
+            if let corner = ResizeCorner.allCases.first(where: { $0.rect(in: frame.size).contains(event.locationInWindow) }) {
+                resetDragState()
+                resizeStart = (corner, convertPoint(toScreen: event.locationInWindow), frame)
+                return
+            }
             let hitView = contentView?.hitTest(event.locationInWindow)
             let isTextOrScroll = (hitView is NSText) || (hitView is NSControl) || (hitView?.enclosingScrollView != nil)
             if !isTextOrScroll {
@@ -129,6 +174,21 @@ final class FloatingAssistantPanel: NSPanel {
             return
 
         case .leftMouseDragged:
+            if let start = resizeStart {
+                let mouse = convertPoint(toScreen: event.locationInWindow)
+                let initial = start.frame
+                let visible = screen?.visibleFrame ?? initial
+                // Each edge travels the same distance as the opposite edge.
+                let dx = (mouse.x - start.mouse.x) * (start.corner.left ? -1 : 1)
+                let dy = (mouse.y - start.mouse.y) * (start.corner.top ? 1 : -1)
+                let roomX = max(0, min(initial.minX - visible.minX, visible.maxX - initial.maxX))
+                let roomY = max(0, min(initial.minY - visible.minY, visible.maxY - initial.maxY))
+                let x = min(roomX, max((resizeMinimum.width - initial.width) / 2, dx.rounded()))
+                let y = min(roomY, max((resizeMinimum.height - initial.height) / 2, dy.rounded()))
+                let next = initial.insetBy(dx: -x, dy: -y)
+                if next != frame { setFrame(next, display: true) }
+                return
+            }
             if let startMouse = dragStartMouse {
                 let currentMouse = NSEvent.mouseLocation
                 let dx = currentMouse.x - startMouse.x
@@ -161,7 +221,7 @@ final class FloatingAssistantPanel: NSPanel {
             return
 
         case .leftMouseUp:
-            let wasDragging = isDraggingWindow
+            let wasDragging = isDraggingWindow || isResizing
             resetDragState()
             if wasDragging {
                 return
