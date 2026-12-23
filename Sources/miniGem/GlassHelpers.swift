@@ -105,7 +105,6 @@ struct SiriWaveformBars: View {
     var isVisible: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let barCount = 5
     private let colors: [Color] = [
         Color(red: 0.26, green: 0.80, blue: 1.0),
         Color(red: 0.52, green: 0.46, blue: 1.0),
@@ -115,28 +114,15 @@ struct SiriWaveformBars: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !isVisible)) { timeline in
-            waveformRow(time: timeline.date.timeIntervalSinceReferenceDate)
-        }
-    }
-
-    private func waveformRow(time t: TimeInterval) -> some View {
-        let level = Double(min(max(levelMeter.level, 0.06), 1.0))
-        return HStack(spacing: 3) {
-            ForEach(0..<barCount, id: \.self) { idx in
+        HStack(spacing: 3) {
+            ForEach(colors.indices, id: \.self) { index in
+                let sample = levelMeter.samples[index]
                 Capsule()
-                    .fill(colors[idx % colors.count])
-                    .frame(width: 3, height: barHeight(index: idx, time: t, level: level))
+                    .fill(colors[index])
+                    .frame(width: 3, height: 4 + 18 * sample)
+                    .animation(reduceMotion || !isVisible ? nil : .linear(duration: 0.06), value: sample)
             }
         }
-        .frame(height: 20)
-    }
-
-    private func barHeight(index idx: Int, time t: TimeInterval, level: Double) -> CGFloat {
-        let phase = Double(idx) * 0.95
-        let wave: Double = reduceMotion ? 0.6 : (0.5 + 0.5 * sin(t * 7.2 + phase))
-        let centerWeight: Double = 1.0 - abs(Double(idx) - 2.0) * 0.16
-        let rawHeight = 5.0 + 14.0 * level * (0.45 + 0.55 * wave) * centerWeight
-        return max(5, CGFloat(rawHeight))
+        .frame(height: 22)
     }
 }

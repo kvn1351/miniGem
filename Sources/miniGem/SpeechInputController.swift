@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 import Speech
@@ -5,7 +6,19 @@ import Speech
 /// Isolated audio level publisher so live Siri glow/waveform animations don't re-render the overlay thread.
 @MainActor
 final class AudioLevelMeter: ObservableObject {
-    @Published var level: CGFloat = 0
+    @Published private(set) var level: CGFloat = 0
+    private(set) var samples = [CGFloat](repeating: 0, count: 5)
+
+    func record(_ value: CGFloat) {
+        for i in 1..<samples.count { samples[i - 1] = samples[i] }
+        samples[samples.count - 1] = value
+        level += (value - level) * (value > level ? 0.7 : 0.35)
+    }
+
+    func reset() {
+        for i in samples.indices { samples[i] = 0 }
+        level = 0
+    }
 }
 
 @MainActor
@@ -109,8 +122,7 @@ final class SpeechInputController: ObservableObject {
                 guard let controller = weakSelfBox.value,
                       controller.isListening,
                       controller.sessionToken == token else { return }
-                let factor: CGFloat = level > meter.level ? 0.42 : 0.18
-                meter.level = meter.level + (level - meter.level) * factor
+                meter.record(level)
             }
         }
 
@@ -126,7 +138,7 @@ final class SpeechInputController: ObservableObject {
         audioEngine = engine
         recognitionRequest = request
         isListening = true
-        levelMeter.level = 0.08
+        levelMeter.reset()
 
         configChangeObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
@@ -183,7 +195,7 @@ final class SpeechInputController: ObservableObject {
         startTask = nil
         teardownEngine()
         isListening = false
-        levelMeter.level = 0
+        levelMeter.reset()
     }
 
     private func teardownEngine() {
@@ -228,34 +240,35 @@ final class SpeechInputController: ObservableObject {
     private nonisolated static func computeNormalizedLevel(from buffer: AVAudioPCMBuffer) -> CGFloat {
         let frameLength = Int(buffer.frameLength)
         guard frameLength > 0 else { return 0 }
-        var sumSquares: Float = 0
-
-        if let channelData = buffer.floatChannelData?[0] {
-            for i in 0..<frameLength {
-                let sample = channelData[i]
-                sumSquares += sample * sample
+        // Use the strongest input channel, including interfaces with a silent first channel.
+        let stride = buffer.stride
+        var rms: Float = 0
+        for channel in 0..<Int(buffer.format.channelCount) {
+            if let data = buffer.floatChannelData {
+                var value: Float = 0
+                vDSP_rmsqv(data[channel], stride, &value, vDSP_Length(frameLength))
+                rms = max(rms, value)
+            } else if let data = buffer.int16ChannelData {
+                rms = max(rms, integerRMS(data[channel], frames: frameLength, stride: stride))
+            } else if let data = buffer.int32ChannelData {
+                rms = max(rms, integerRMS(data[channel], frames: frameLength, stride: stride))
             }
-        } else if let channelData = buffer.int16ChannelData?[0] {
-            let scale: Float = 1.0 / Float(Int16.max)
-            for i in 0..<frameLength {
-                let sample = Float(channelData[i]) * scale
-                sumSquares += sample * sample
-            }
-        } else if let channelData = buffer.int32ChannelData?[0] {
-            let scale: Float = 1.0 / Float(Int32.max)
-            for i in 0..<frameLength {
-                let sample = Float(channelData[i]) * scale
-                sumSquares += sample * sample
-            }
-        } else {
-            return 0
         }
 
-        let rms = sqrt(sumSquares / Float(frameLength))
-        // Convert RMS to perceptual dB scale (-52 dB ... -8 dB -> 0 ... 1)
+        // Give quiet speech room to move while keeping the noise floor flat.
         let db = 20 * log10(max(rms, 1e-6))
-        let normalized = (db + 52) / 44
-        return CGFloat(min(max(normalized, 0), 1))
+        return CGFloat(min(max((db + 60) / 42, 0), 1))
+    }
+
+    private nonisolated static func integerRMS<T: FixedWidthInteger>(
+        _ samples: UnsafePointer<T>, frames: Int, stride: Int
+    ) -> Float {
+        var power: Float = 0
+        for i in 0..<frames {
+            let sample = Float(samples[i * stride])
+            power += sample * sample
+        }
+        return sqrt(power / Float(frames)) / Float(T.max)
     }
 }
 
