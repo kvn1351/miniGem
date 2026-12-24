@@ -93,7 +93,21 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     @Published private(set) var uploadFailed = false
     var attachmentsReady: Bool { !isUploadingImage && !uploadFailed && !sending }
     @Published private(set) var isUploadingImage = false
-    @Published private(set) var speakingMessageID: String?
+    @Published private(set) var speakingMessageID: String? {
+        didSet {
+            guard (oldValue == nil) != (speakingMessageID == nil) else { return }
+            // Covered WebKit pages can defer the action row indefinitely. This
+            // borderless, click-through window never becomes key or takes focus.
+            if speakingMessageID != nil {
+                hostWindow.level = .floating
+                hostWindow.orderFrontRegardless()
+            } else {
+                hostWindow.level = .normal
+                hostWindow.orderBack(nil)
+            }
+        }
+    }
+    private static let listenLog = Logger(subsystem: "com.kvn1351.miniGem", category: "OverlayListen")
     @Published private(set) var isLoadingSpeech = false
     @Published var errorBanner: String?
 
@@ -127,8 +141,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         config.mediaTypesRequiringUserActionForPlayback = []
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 800), configuration: config)
 
-        // Keep the backing WKWebView on-screen with imperceptible non-zero alpha (0.001) so macOS WindowServer
-        // keeps document.visibilityState == "visible" and Angular @defer(on viewport) hydrates message-actions (Listen).
+        // Give deferred reply controls a viewport. WebKit can still report this window as hidden.
         let screenOrigin = NSScreen.main?.visibleFrame.origin ?? .zero
         hostWindow = NSWindow(
             contentRect: NSRect(x: screenOrigin.x, y: screenOrigin.y, width: 1024, height: 800),
@@ -143,7 +156,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         hostWindow.hasShadow = false
         hostWindow.sharingType = .none
         hostWindow.isReleasedWhenClosed = false
-        hostWindow.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary]
+        hostWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         hostWindow.contentView = webView
         hostWindow.orderBack(nil)
 
@@ -572,6 +585,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 let err = try await self.callBridge("listen", payload: ["turnIndex": turnIndex])
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 if !err.isEmpty {
+                    Self.listenLog.error("Listen control failed, visible=\(self.hostWindow.occlusionState.contains(.visible)), turn=\(turnIndex)")
                     self.speakingMessageID = nil
                     self.isLoadingSpeech = false
                     self.errorBanner = err

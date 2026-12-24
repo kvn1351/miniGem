@@ -908,11 +908,11 @@
   // Gemini listens for non-bubbling enter events on the turn boundary, not
   // just mouseover on the buttons. The backing window never gets a real hover.
   const revealReplyActions = (turn, reply, target) => {
-    target.scrollIntoView({ block: target === turn ? 'end' : 'center', behavior: 'instant' });
+    target.scrollIntoView({ block: target === reply ? 'end' : 'center', behavior: 'instant' });
     const rect = target.getBoundingClientRect();
     const position = { clientX: rect.left + rect.width / 2, clientY: rect.bottom - 1 };
     const boundary = reply.closest('.message-actions-hover-boundary') || turn;
-    for (const node of new Set([boundary, reply, target])) {
+    for (const node of new Set([turn, boundary, reply, target])) {
       node.dispatchEvent(new PointerEvent('pointerenter', { ...position, pointerType: 'mouse' }));
       node.dispatchEvent(new MouseEvent('mouseenter', position));
     }
@@ -943,32 +943,40 @@
     let revealedHeight = 0;
     let revealedContent = null;
     let wasStreaming = false;
+    let wasHidden = document.hidden;
+    let nextReveal = 0;
     let streamingMenu = null;
     let failure = 'Gemini didn’t load this reply’s toolbar.';
     while (current() && Date.now() < deadline) {
       // Gemini can replace both the pending turn and its footer during generation.
       const turns = document.querySelectorAll('.conversation-container');
       const turn = turns[turnIndex];
-      const streaming = turnIndex === turns.length - 1 && Boolean(stopButton() || turn?.querySelector('thinking-dots-animation'));
+      const dots = turn?.querySelector('thinking-dots-animation');
+      const streaming = turnIndex === turns.length - 1 && Boolean(stopButton() || dots?.getClientRects().length);
       if (streaming) deadline = Date.now() + 8000;
-      const reply = turn?.querySelector('model-response');
+      const replies = turn?.querySelectorAll('model-response');
+      const reply = replies?.[replies.length - 1];
       if (reply) {
         // User prompts and embedded cards can have their own .buttons-container-v2.
         // Scrolling to those keeps the reply's deferred actions outside the viewport.
         const footers = [...turn.querySelectorAll(responseFooterSelector)]
-          .filter(el => !el.closest('user-query, message-content'));
-        const target = footers.find(el => el.matches('message-actions') && el.getClientRects().length)
-          || footers.find(el => el.getClientRects().length) || turn;
+          .filter(el => !el.closest('user-query, message-content') &&
+            (!el.closest('model-response') || el.closest('model-response') === reply));
+        const actions = footers.find(el => el.matches('message-actions') && el.getClientRects().length);
+        const target = actions || footers.find(el => el.getClientRects().length) || reply;
         const content = reply.querySelector('message-content');
         const height = turn.scrollHeight;
         const rect = target.getBoundingClientRect();
         const history = turn.closest('infinite-scroller, [data-test-id="chat-history-container"]');
         const bounds = history?.getBoundingClientRect();
         const outside = rect.bottom <= (bounds?.top ?? 0) || rect.top >= (bounds?.bottom ?? innerHeight)
-          || (target === turn && rect.bottom > (bounds?.bottom ?? innerHeight) + 1);
+          || (target === reply && rect.bottom > (bounds?.bottom ?? innerHeight) + 1);
+        const becameVisible = wasHidden && !document.hidden;
+        wasHidden = document.hidden;
         if (target !== revealed || content !== revealedContent || height !== revealedHeight ||
-            outside || (wasStreaming && !streaming)) {
-          if (height !== revealedHeight || content !== revealedContent) deadline = Date.now() + 8000;
+            becameVisible || (wasStreaming && !streaming) || (Date.now() >= nextReveal && (outside || !actions))) {
+          if (becameVisible || height !== revealedHeight || content !== revealedContent) deadline = Date.now() + 8000;
+          nextReveal = Date.now() + 600;
           revealedHeight = height;
           revealedContent = content;
           revealReplyActions(turn, reply, target);
@@ -1010,7 +1018,7 @@
           try {
             const item = await wait(() => {
               if (!current() || !more.isConnected || !turn.isConnected) return true;
-              if (streaming && !stopButton() && !turn.querySelector('thinking-dots-animation')) return true;
+              if (streaming && !stopButton() && !turn.querySelector('thinking-dots-animation')?.getClientRects().length) return true;
               const id = more.getAttribute('aria-controls') || more.getAttribute('aria-owns');
               const menu = (id && (more.getRootNode().getElementById(id) || document.getElementById(id)))
                 || visibleMenus().find(el => !previous.has(el));
