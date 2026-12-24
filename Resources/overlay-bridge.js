@@ -874,8 +874,50 @@
     }
   };
 
+  // Use a playback session instead of WebKit's automatic background policy.
+  // Only recover audio that was actually playing for this Listen request.
+  let previousAudioType = null;
+  let readingAudio = null;
+  let focusRecoveryUntil = 0;
+  const rememberReadingAudio = event => {
+    const audio = event.target;
+    if (audio instanceof HTMLAudioElement && !audio.muted && audio.volume > 0) readingAudio = audio;
+  };
+  const recoverReadingAudio = () => {
+    const audio = readingAudio;
+    if (!audio || performance.now() > focusRecoveryUntil || audio.ended || audio.error || !audio.currentSrc) return;
+    if (audio.muted) audio.muted = false;
+    if (audio.paused && audio.currentTime > 0 && audio.readyState >= 2) {
+      focusRecoveryUntil = 0;
+      audio.play().catch(() => {});
+    }
+  };
+  const beginReading = button => {
+    const session = navigator.audioSession;
+    if (session) {
+      previousAudioType = session.type;
+      session.type = 'playback';
+    }
+    document.addEventListener('playing', rememberReadingAudio, true);
+    document.addEventListener('pause', recoverReadingAudio, true);
+    document.addEventListener('volumechange', recoverReadingAudio, true);
+    button.click();
+  };
+  const endReading = () => {
+    document.removeEventListener('playing', rememberReadingAudio, true);
+    document.removeEventListener('pause', recoverReadingAudio, true);
+    document.removeEventListener('volumechange', recoverReadingAudio, true);
+    readingAudio = null;
+    focusRecoveryUntil = 0;
+    if (previousAudioType !== null) {
+      navigator.audioSession.type = previousAudioType;
+      previousAudioType = null;
+    }
+  };
+
   const stopOfficialListen = () => {
     listenRequest++;
+    endReading();
     closeListenMenu();
     const stopBtn = findActiveTtsStopButton();
     if (stopBtn) clickControl(stopBtn);
@@ -1002,7 +1044,7 @@
             const button = listenButton(el);
             if (!button) continue;
             if (isListen(el) || isListen(button)) {
-              button.click();
+              beginReading(button);
               return '';
             }
             if (el.matches(moreButtonSelector) || button.matches(moreButtonSelector)) more = button;
@@ -1037,7 +1079,7 @@
             if (!current()) return '';
             if (item?.isConnected && more.isConnected && turn.isConnected) {
               openListenMenu = null;
-              item.click();
+              beginReading(item);
               return '';
             }
           } finally {
@@ -1397,6 +1439,21 @@
         }
       }
       return pushState(true) || 'no-handler';
+    }
+    if (action === 'listen-state') {
+      // Gemini can also play from a detached element. Defer to WebKit in that case.
+      if (!readingAudio) return '';
+      if (readingAudio.ended) return 'ended';
+      return readingAudio.paused || readingAudio.muted || !readingAudio.volume ? 'paused' : 'playing';
+    }
+    if (action === 'listen-focus-lost') {
+      focusRecoveryUntil = performance.now() + 1200;
+      recoverReadingAudio();
+      return '';
+    }
+    if (action === 'end-listen') {
+      endReading();
+      return '';
     }
     if (action === 'stop-listen') {
       stopOfficialListen();

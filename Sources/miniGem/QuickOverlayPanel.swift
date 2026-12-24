@@ -83,6 +83,9 @@ final class QuickOverlayController: ObservableObject {
             }
         }
 
+        panel.onFocusLost = { [weak self] in
+            self?.engine.playbackFocusLost()
+        }
         panel.onEscape = { [weak self] in
             guard let self else { return }
             if self.speech.isActive {

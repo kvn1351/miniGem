@@ -77,6 +77,7 @@ final class ImageDropContainerView: NSView {
 
 final class FloatingAssistantPanel: NSPanel {
     var onEscape: (() -> Void)?
+    var onFocusLost: (() -> Void)?
     var onPasteFiles: (([ComposerImage]) -> Void)?
     var onPasteText: ((String) -> Void)?
     var onNewChatShortcut: (() -> Void)?
@@ -113,6 +114,7 @@ final class FloatingAssistantPanel: NSPanel {
     override func resignKey() {
         resetDragState()
         super.resignKey()
+        onFocusLost?()
     }
 
     private func resetDragState() {

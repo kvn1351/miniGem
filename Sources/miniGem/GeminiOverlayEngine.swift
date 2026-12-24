@@ -570,6 +570,10 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         let turnIndex = message.turnIndex
 
         listenMonitorTask = Task { [weak self] in
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep, reason: "Reading a Gemini reply"
+            )
+            defer { ProcessInfo.processInfo.endActivity(activity) }
             guard let self else { return }
             // Serialize stopping prior playback before starting the new reply so stop-listen never kills the new audio
             if hadPriorPlayback {
@@ -601,33 +605,54 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 return
             }
 
-            // Monitor WKWebView media playback state + DOM TTS state so UI updates cleanly when audio starts & ends
+            // Gemini can leave a stale Pause control behind after WebKit stops.
             var sawPlaying = false
+            var inactiveSince: ContinuousClock.Instant?
             let loadDeadline = ContinuousClock.now + .seconds(12)
             while !Task.isCancelled, self.speakingMessageID == targetID {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
-                let playbackState = await self.webView.requestMediaPlaybackState()
+                let audio = try? await self.callBridge("listen-state")
+                let playing: Bool
+                if audio == "playing" || audio == "paused" || audio == "ended" {
+                    playing = audio == "playing"
+                } else {
+                    playing = await self.webView.requestMediaPlaybackState() == .playing
+                }
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
-                let playingNow = (playbackState == .playing) || self.domReportsTTSPlaying
-                if playingNow {
+                if playing {
+                    inactiveSince = nil
+                    if !sawPlaying { Self.listenLog.notice("Playback started, turn=\(turnIndex)") }
                     sawPlaying = true
                     if self.isLoadingSpeech {
                         self.isLoadingSpeech = false
                     }
-                } else if sawPlaying {
+                } else if sawPlaying || audio == "ended" {
+                    // Allow a brief interruption while focus moves to another app.
+                    if inactiveSince == nil { inactiveSince = .now }
+                    if audio != "ended", let since = inactiveSince, since.duration(to: .now) < .seconds(1.5) { continue }
+                    _ = try? await self.callBridge("end-listen")
+                    guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                     self.speakingMessageID = nil
                     self.isLoadingSpeech = false
                     self.syncBridgeIdleState()
                     return
                 } else if ContinuousClock.now >= loadDeadline {
-                    self.speakingMessageID = nil
-                    self.isLoadingSpeech = false
+                    Self.listenLog.error("Listen clicked but playback did not start, turn=\(turnIndex)")
+                    self.stopListening()
                     self.errorBanner = "Gemini didn’t start playback. Try Listen again."
                     self.syncBridgeIdleState()
                     return
                 }
             }
+        }
+    }
+
+    func playbackFocusLost() {
+        guard let id = speakingMessageID else { return }
+        Task { [weak self] in
+            guard let self, self.speakingMessageID == id else { return }
+            _ = try? await self.callBridge("listen-focus-lost")
         }
     }
 
