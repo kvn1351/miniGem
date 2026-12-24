@@ -1111,9 +1111,14 @@
       };
       const key = JSON.stringify(state);
       if (!force && key === lastPayloadKey) return;
-      lastPayloadKey = key;
       handler.postMessage(state);
-    } catch (_) {}
+      lastPayloadKey = key;
+      if (turns.at(-1)?.role === 'assistant' && turns.at(-1).text) return 'reply';
+      if (generating) return 'generating';
+      return turns.length ? 'idle' : 'empty';
+    } catch (_) {
+      return 'snapshot-error';
+    }
   };
 
   let scheduled = false;
@@ -1328,6 +1333,8 @@
     }
   };
 
+  let sendEpoch = 0;
+
   globalThis.miniGemOverlay = async (action, payload) => {
     if (action === 'set-active') {
       isOverlayActive = Boolean(payload);
@@ -1335,8 +1342,8 @@
       if (isOverlayActive) pushState(true);
       return '';
     }
-    if (action === 'snapshot') {
-      pushState(true);
+    if (action === 'snapshot' || action === 'refresh') {
+      pushState(action === 'snapshot');
       return '';
     }
     if (action === 'apply-defaults') {
@@ -1350,6 +1357,7 @@
     if (action === 'remove-attachment') return removeAttachment(payload.index, payload.count);
     if (action === 'clear-attachments') return clearAllAttachments();
     if (action === 'stop') {
+      sendEpoch++;
       const btn = stopButton();
       if (btn) btn.click();
       pushState(true);
@@ -1368,6 +1376,20 @@
         updateObservationMode();
       }
     }
+    if (action === 'check-reply') {
+      // Gemini defers rendering outside the viewport. The native transcript
+      // scrolls independently of the backing page.
+      const turns = document.querySelectorAll('.conversation-container');
+      const latest = turns[turns.length - 1];
+      const target = latest?.querySelector('model-response:last-of-type') || latest;
+      if (target) {
+        const bounds = target.getBoundingClientRect();
+        if (bounds.bottom > innerHeight || bounds.top < 0) {
+          target.scrollIntoView({ block: 'end', behavior: 'instant' });
+        }
+      }
+      return pushState(true) || 'no-handler';
+    }
     if (action === 'stop-listen') {
       stopOfficialListen();
       pushState(true);
@@ -1385,6 +1407,7 @@
       }
     }
     if (action === 'send') {
+      const epoch = ++sendEpoch;
       busyWithAction = true;
       updateObservationMode();
       try {
@@ -1398,6 +1421,7 @@
         if (signInControl()) return 'sign-in-required';
         const box = await wait(editor, 15000);
         if (!box) return 'Gemini composer did not load. Try reloading.';
+        if (epoch !== sendEpoch) return '';
 
         if (payload.attachmentCount === 0 && findAttachmentPreviews().length) {
           const error = await clearAllAttachments();
@@ -1428,19 +1452,29 @@
           return b;
         }, 6000);
 
+        if (epoch !== sendEpoch) return '';
         if (!readyToSend()) return 'Gemini’s attachments changed. Retry the upload.';
         if (!btn && payload.attachmentCount) return 'Gemini isn’t ready to send these attachments.';
-        if (!btn) {
-          // Fallback: synthesize Enter keypress in the editor
-          box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-          pushState(true);
-          return '';
-        }
+        const latestUser = () => {
+          const users = document.querySelectorAll('.conversation-container user-query');
+          return users[users.length - 1];
+        };
+        const previous = latestUser();
+        const previousText = previous?.textContent;
+        if (btn) btn.click();
+        else box.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true,
+        }));
 
-        btn.click();
-        setTimeout(() => pushState(true), 120);
-        setTimeout(() => pushState(true), 450);
-        return '';
+        // A click (especially synthetic Enter) is not an acknowledgement. Never auto-resend.
+        const accepted = await wait(() => {
+          if (epoch !== sendEpoch || stopButton()) return true;
+          const user = latestUser();
+          return user && (user !== previous || user.textContent !== previousText);
+        }, 8000);
+        pushState(true);
+        if (accepted) return '';
+        return signInControl() ? 'sign-in-required' : 'Gemini didn’t confirm the send. Check the chat before retrying.';
       } finally {
         busyWithAction = false;
         updateObservationMode();

@@ -370,7 +370,7 @@ struct QuickOverlayView: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 if msg.isThinking && msg.text.isEmpty {
-                    ThinkingShimmerRow(isVisible: isPanelVisible)
+                    ThinkingShimmerRow(isVisible: isPanelVisible, status: engine.replyWaitStatus)
                 } else {
                     MarkdownThreadView(markdown: msg.text, onOpenLink: onOpenLink)
 
@@ -700,6 +700,7 @@ private struct HeaderIconButton: View {
 
 private struct ThinkingShimmerRow: View {
     let isVisible: Bool
+    let status: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -718,7 +719,7 @@ private struct ThinkingShimmerRow: View {
                     )
                     .scaleEffect(0.92 + 0.22 * phase)
                     .opacity(0.55 + 0.45 * phase)
-                Text("Thinking…")
+                Text(status ?? "Thinking…")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
             }

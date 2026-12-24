@@ -70,6 +70,11 @@ final class QuickOverlayController: ObservableObject {
             self.panel.invalidateShadow()
         }
 
+        engine.onUnconfirmedPrompt = { [weak self] text in
+            guard let self, self.draftText.isEmpty, !self.speech.isActive else { return }
+            self.draftText = text
+        }
+
         speech.onTranscriptUpdate = { [weak self] text in
             guard let self else { return }
             self.draftText = text

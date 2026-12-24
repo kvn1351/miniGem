@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import WebKit
 import ImageIO
+import OSLog
 
 struct AttachmentPreview: Identifiable, Equatable {
     let id = UUID()
@@ -68,7 +69,21 @@ struct OverlayMessage: Identifiable, Equatable {
 final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler {
     @Published private(set) var messages: [OverlayMessage] = []
     @Published private(set) var isReady = false
-    @Published private(set) var isGenerating = false
+    @Published private(set) var replyWaitStatus: String?
+    private static let replyLog = Logger(subsystem: "com.kvn1351.miniGem", category: "OverlayReply")
+    @Published private(set) var isGenerating = false {
+        didSet {
+            guard oldValue != isGenerating else { return }
+            if isGenerating {
+                monitorReply()
+            } else {
+                replyWaitStatus = nil
+                replyMonitor?.cancel()
+                userOnlySince = nil
+                replyMonitor = nil
+            }
+        }
+    }
     @Published private(set) var isApplyingPromptEdit = false
     @Published private(set) var signedOut = false
     @Published private(set) var modelName = ""
@@ -86,6 +101,9 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     private let world = WKContentWorld.world(name: "miniGemOverlay")
     private let webView: WKWebView
     private let hostWindow: NSWindow
+    private var replyMonitor: Task<Void, Never>?
+    var onUnconfirmedPrompt: ((String) -> Void)?
+    private var userOnlySince: ContinuousClock.Instant?
 
     private var hasLoadedOnce = false
     private var newChatNavigation: WKNavigation?
@@ -143,6 +161,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     deinit {
         preUploadTask?.cancel()
         sendTask?.cancel()
+        replyMonitor?.cancel()
         listenMonitorTask?.cancel()
     }
 
@@ -415,8 +434,73 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         }
     }
 
+    // Force a fresh snapshot even when the JS bridge deduplicated a user-only turn.
+    // Only time out a continuous lack of progress, never a long streaming answer.
+    private func monitorReply() {
+        Self.replyLog.notice("Waiting for reply")
+        replyMonitor = Task { [weak self] in
+            var lastProgress = ContinuousClock.now
+            var previous = self?.messages.last
+            var lastSnapshot = lastProgress
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, self.isGenerating else { return }
+                let latest = self.messages.last
+                if latest != previous {
+                    if previous?.isThinking == true && latest?.text.isEmpty == false {
+                        Self.replyLog.notice("Reply text received")
+                    }
+                    previous = latest
+                    self.replyWaitStatus = nil
+                    lastProgress = .now
+                    continue
+                }
+                let elapsed = lastProgress.duration(to: .now).components.seconds
+                if elapsed >= 120 {
+                    Self.replyLog.error("Reply stalled for 120s; reconnecting")
+                    if self.awaitingFirstStreamResponse, let prompt = self.messages.dropLast().last {
+                        self.onUnconfirmedPrompt?(prompt.text)
+                        self.messages.removeLast(2)
+                    } else if latest?.isThinking == true {
+                        self.messages.removeLast()
+                        if self.resolvedConversationURL == nil, let prompt = self.messages.last, prompt.role == .user {
+                            self.onUnconfirmedPrompt?(prompt.text)
+                            self.messages.removeLast()
+                        }
+                    }
+                    self.reloadSession()
+                    self.errorBanner = "No reply progress for two minutes. Reconnecting to Gemini. Check the chat before retrying."
+                    return
+                }
+                // WebKit may defer both animation frames and timers in the hidden
+                // window. Wake it from native code without blocking the watchdog.
+                let force = lastSnapshot.duration(to: .now) >= .seconds(4)
+                if force && latest?.isThinking == true {
+                    lastSnapshot = .now
+                    let pending = self.awaitingFirstStreamResponse
+                    Task { [weak self] in
+                        guard let self, self.isGenerating else { return }
+                        let stage = (try? await self.callBridge("check-reply")) ?? "web-error"
+                        guard self.isGenerating, self.messages.last?.isThinking == true else { return }
+                        Self.replyLog.notice("Waiting \(elapsed)s, pending=\(pending), page=\(stage, privacy: .public)")
+                        guard elapsed >= 12 else { return }
+                        switch stage {
+                        case "generating": self.replyWaitStatus = "Waiting for Gemini · \(elapsed)s"
+                        case "idle", "empty": self.replyWaitStatus = "Waiting for send confirmation · \(elapsed)s"
+                        default: self.replyWaitStatus = "Checking for a reply · \(elapsed)s"
+                        }
+                    }
+                } else {
+                    self.webView.evaluateJavaScript("if (document.hidden) globalThis.miniGemOverlay?.('refresh'); void 0",
+                                                    in: nil, in: self.world, completionHandler: nil)
+                }
+            }
+        }
+    }
+
     private func rollbackOptimisticTurn(userIndex: Int, files: [PendingAttachment]) {
         if awaitingFirstStreamResponse, messages.count >= optimisticTurnCount {
+            if let text = pendingUserTexts[userIndex] { onUnconfirmedPrompt?(text) }
             messages = Array(messages.prefix(optimisticTurnCount))
         }
         pendingUserTexts.removeValue(forKey: userIndex)
@@ -427,6 +511,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         attachments.insert(contentsOf: files, at: 0)
         uploadFailed = !files.isEmpty
         isUploadingImage = false
+        syncBridgeIdleState()
     }
 
     func stopGenerating() {
@@ -655,29 +740,25 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
 
         // Reconcile optimistic user turn + thinking indicator while Gemini creates the new DOM turn
         if awaitingFirstStreamResponse {
-            if enriched.count > optimisticTurnCount {
-                awaitingFirstStreamResponse = false
-                if enriched.last?.role == .user {
-                    enriched.append(OverlayMessage(
-                        id: "pending-thinking-\(enriched.count)",
-                        turnIndex: enriched.last?.turnIndex ?? 0,
-                        role: .assistant,
-                        text: "",
-                        hasAttachment: false,
-                        isStreaming: true,
-                        isThinking: true
-                    ))
-                }
-                if messages != enriched { messages = enriched }
-                let stillBusy = generating || (enriched.last?.isThinking == true)
-                if isGenerating != stillBusy { isGenerating = stillBusy }
-                maybeTriggerAutoListen()
-            } else {
-                if !isGenerating { isGenerating = true }
-            }
-            return
+            // Gemini can replace older DOM turns instead of growing the transcript.
+            let newestUser = enriched.last(where: { $0.role == .user })
+            let prompt = messages[optimisticTurnCount]
+            let replacedHistory = !prompt.text.isEmpty && newestUser?.text == prompt.text
+                && messages.prefix(optimisticTurnCount).last(where: { $0.role == .user })?.text != prompt.text
+            guard enriched.count > optimisticTurnCount || replacedHistory else { return }
+            awaitingFirstStreamResponse = false
         }
 
+        if isGenerating && !generating && messages.last?.isThinking == true && enriched.last?.role == .user {
+            // A second snapshot can arrive before the response component mounts.
+            let now = ContinuousClock.now
+            if userOnlySince == nil { userOnlySince = now }
+            if let start = userOnlySince, start.duration(to: now) < .seconds(3) { return }
+            pendingAutoListenTurnIndex = nil
+            errorBanner = "Gemini stopped without a reply. Check the chat before retrying."
+        } else {
+            userOnlySince = nil
+        }
         if !enriched.isEmpty {
             if generating && enriched.last?.role == .user {
                 enriched.append(OverlayMessage(
