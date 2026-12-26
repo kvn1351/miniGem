@@ -65,6 +65,11 @@ struct OverlayMessage: Identifiable, Equatable {
     }
 }
 
+private final class OverlayHostPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 @MainActor
 final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler {
     @Published private(set) var messages: [OverlayMessage] = []
@@ -95,28 +100,24 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     @Published private(set) var isUploadingImage = false
     @Published private(set) var speakingMessageID: String? {
         didSet {
-            guard (oldValue == nil) != (speakingMessageID == nil) else { return }
-            // Covered WebKit pages can defer the action row indefinitely. This
-            // borderless, click-through window never becomes key or takes focus.
-            if speakingMessageID != nil {
-                hostWindow.level = .floating
-                hostWindow.orderFrontRegardless()
-            } else {
-                hostWindow.level = .normal
-                hostWindow.orderBack(nil)
+            if speakingMessageID == nil, oldValue != nil {
+                syncHostWindowPresentation()
             }
         }
     }
     private static let listenLog = Logger(subsystem: "com.kvn1351.miniGem", category: "OverlayListen")
+    private static let floatingHostLevel = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
     @Published private(set) var isLoadingSpeech = false
     @Published var errorBanner: String?
 
     private let home = GeminiPolicy.homeURL
     private let world = WKContentWorld.world(name: "miniGemOverlay")
     private let webView: WKWebView
-    private let hostWindow: NSWindow
+    private let hostWindow: OverlayHostPanel
+    private var spaceChangeObserver: NSObjectProtocol?
     private var replyMonitor: Task<Void, Never>?
     var onUnconfirmedPrompt: ((String) -> Void)?
+    var preferredHostScreen: (() -> NSScreen?)?
     private var userOnlySince: ContinuousClock.Instant?
 
     private var hasLoadedOnce = false
@@ -141,14 +142,18 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         config.mediaTypesRequiringUserActionForPlayback = []
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 800), configuration: config)
 
-        // Give deferred reply controls a viewport. WebKit can still report this window as hidden.
+        // Use a non-activating NSPanel so macOS WindowServer lets the backing WebView
+        // appear above other apps' fullscreen Spaces instead of staying occluded.
         let screenOrigin = NSScreen.main?.visibleFrame.origin ?? .zero
-        hostWindow = NSWindow(
+        hostWindow = OverlayHostPanel(
             contentRect: NSRect(x: screenOrigin.x, y: screenOrigin.y, width: 1024, height: 800),
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        hostWindow.isFloatingPanel = true
+        hostWindow.hidesOnDeactivate = false
+        hostWindow.worksWhenModal = true
         hostWindow.isOpaque = false
         hostWindow.backgroundColor = .clear
         hostWindow.alphaValue = 0.001
@@ -156,11 +161,23 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         hostWindow.hasShadow = false
         hostWindow.sharingType = .none
         hostWindow.isReleasedWhenClosed = false
-        hostWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        hostWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient, .canJoinAllApplications]
+        hostWindow.level = .normal
         hostWindow.contentView = webView
         hostWindow.orderBack(nil)
 
         super.init()
+
+        spaceChangeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.shouldFloatHostWindow else { return }
+                self.syncHostWindowPresentation(forceReveal: true)
+            }
+        }
 
         if let source = GeminiPolicy.loadBundledScript("overlay-bridge") {
             config.userContentController.addUserScript(
@@ -172,6 +189,9 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     deinit {
+        if let observer = spaceChangeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
         preUploadTask?.cancel()
         sendTask?.cancel()
         replyMonitor?.cancel()
@@ -198,8 +218,43 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         webView.load(URLRequest(url: home))
     }
 
+    private var shouldFloatHostWindow: Bool {
+        overlayVisible || speakingMessageID != nil
+    }
+
+    private func syncHostWindowPresentation(forceReveal: Bool = false) {
+        if shouldFloatHostWindow {
+            let targetScreen = preferredHostScreen?()
+                ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+                ?? NSScreen.main
+            if let origin = targetScreen?.visibleFrame.origin, hostWindow.frame.origin != origin {
+                hostWindow.setFrameOrigin(origin)
+            }
+            let needsLevelChange = hostWindow.level != Self.floatingHostLevel
+            if needsLevelChange {
+                hostWindow.level = Self.floatingHostLevel
+            }
+            let isOccludedOrOffSpace = !hostWindow.isVisible
+                || !hostWindow.isOnActiveSpace
+                || !hostWindow.occlusionState.contains(.visible)
+            let activelySpeaking = speakingMessageID != nil && !isLoadingSpeech
+            // Re-order from scratch when occluded or on another Space so WindowServer
+            // places the nonactivating panel onto an active fullscreen Space.
+            if isOccludedOrOffSpace && !activelySpeaking {
+                hostWindow.orderOut(nil)
+            }
+            if forceReveal || needsLevelChange || isOccludedOrOffSpace {
+                hostWindow.orderFrontRegardless()
+            }
+        } else if hostWindow.level != .normal {
+            hostWindow.level = .normal
+            hostWindow.orderBack(nil)
+        }
+    }
+
     func setOverlayActive(_ active: Bool) {
         overlayVisible = active
+        syncHostWindowPresentation(forceReveal: active)
         guard hasLoadedOnce else { return }
         let keepRunning = active || isGenerating || isApplyingPromptEdit || speakingMessageID != nil || isUploadingImage
         Task { [weak self] in
@@ -562,9 +617,10 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
         let hadPriorPlayback = speakingMessageID != nil || isLoadingSpeech || domReportsTTSPlaying
         listenMonitorTask?.cancel()
         listenMonitorTask = nil
-        speakingMessageID = message.id
         isLoadingSpeech = true
         domReportsTTSPlaying = false
+        speakingMessageID = message.id
+        syncHostWindowPresentation(forceReveal: true)
 
         let targetID = message.id
         let turnIndex = message.turnIndex
@@ -589,7 +645,7 @@ final class GeminiOverlayEngine: NSObject, ObservableObject, WKNavigationDelegat
                 let err = try await self.callBridge("listen", payload: ["turnIndex": turnIndex])
                 guard !Task.isCancelled, self.speakingMessageID == targetID else { return }
                 if !err.isEmpty {
-                    Self.listenLog.error("Listen control failed, visible=\(self.hostWindow.occlusionState.contains(.visible)), turn=\(turnIndex)")
+                    Self.listenLog.error("Listen control failed, visible=\(self.hostWindow.occlusionState.contains(.visible)), onActiveSpace=\(self.hostWindow.isOnActiveSpace), level=\(self.hostWindow.level.rawValue), turn=\(turnIndex), reason=\(err, privacy: .public)")
                     self.speakingMessageID = nil
                     self.isLoadingSpeech = false
                     self.errorBanner = err

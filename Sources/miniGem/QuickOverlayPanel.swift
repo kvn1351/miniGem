@@ -74,6 +74,9 @@ final class QuickOverlayController: ObservableObject {
             guard let self, self.draftText.isEmpty, !self.speech.isActive else { return }
             self.draftText = text
         }
+        engine.preferredHostScreen = { [weak self] in
+            self?.panel.screen ?? self?.activeScreen()
+        }
 
         speech.onTranscriptUpdate = { [weak self] text in
             guard let self else { return }
